@@ -58,6 +58,7 @@ pub struct ModFileVersion {
     pub id: String,
     pub name: String,
     pub version_number: String,
+    pub version_type: String, // "release" | "beta" | "alpha"
     pub game_versions: Vec<String>,
     pub loaders: Vec<String>,
     pub file_name: String,
@@ -129,6 +130,7 @@ struct MrVersion {
     id: String,
     name: String,
     version_number: String,
+    version_type: Option<String>,
     game_versions: Vec<String>,
     loaders: Vec<String>,
     files: Vec<MrFile>,
@@ -217,6 +219,7 @@ struct CfFile {
     display_name: String,
     file_name: String,
     file_length: u64,
+    release_type: Option<u32>,
     download_url: Option<String>,
     game_versions: Vec<String>,
     dependencies: Option<Vec<CfDependency>>,
@@ -441,6 +444,25 @@ pub async fn search_mods(
             })
         }
         "combined" => {
+            use std::collections::{HashMap, HashSet};
+            use std::sync::{Mutex, OnceLock};
+
+            #[derive(Default)]
+            struct CombinedCacheEntry {
+                mr_offset: u32,
+                cf_offset: u32,
+                mr_total: u64,
+                cf_total: u64,
+                mr_done: bool,
+                cf_done: bool,
+                seen_titles: HashSet<String>,
+                seen_slugs: HashSet<String>,
+                merged: Vec<ModItem>,
+            }
+
+            static COMBINED_CACHE: OnceLock<Mutex<HashMap<String, CombinedCacheEntry>>> =
+                OnceLock::new();
+
             fn clean_title_key(raw: &str) -> String {
                 let mut stripped = String::with_capacity(raw.len());
                 let mut depth_paren = 0u32;
@@ -469,85 +491,145 @@ pub async fn search_mods(
                     .collect()
             }
 
-            let half = (size / 2).max(1);
-            let mr_offset = page * half;
-            let cf_offset = page * half;
-            let cf_fetch_limit = (size).min(40);
+            let cache = COMBINED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+            let cache_key = format!("{}|{}|{}|{}", query.trim().to_lowercase(), mc_version, loader, ptype);
 
-            let (mr_res, cf_res) = tokio::join!(
-                search_modrinth_internal(
-                    &client,
-                    &query,
-                    &mc_version,
-                    &loader,
-                    &ptype,
-                    mr_offset,
-                    half,
-                ),
-                search_curseforge_internal(
-                    &client,
-                    &query,
-                    &mc_version,
-                    &loader,
-                    &ptype,
-                    cf_offset,
-                    cf_fetch_limit,
-                )
-            );
-
-            let (mr, mr_total) = mr_res.unwrap_or((Vec::new(), 0));
-            let (cf, cf_total) = cf_res.unwrap_or((Vec::new(), 0));
-
-            let mut seen_titles = std::collections::HashSet::new();
-            let mut seen_slugs = std::collections::HashSet::new();
-            for m in &mr {
-                let tk = clean_title_key(&m.title);
-                let sk = clean_slug_key(&m.slug);
-                if !tk.is_empty() {
-                    seen_titles.insert(tk);
+            let needed_len = ((page + 1) * size) as usize;
+            let mut entry = {
+                let mut guard = cache.lock().map_err(|_| "Cache lock error".to_string())?;
+                if guard.len() > 24 {
+                    guard.clear();
                 }
-                if !sk.is_empty() {
-                    seen_slugs.insert(sk);
+                guard.remove(&cache_key).unwrap_or_default()
+            };
+
+            let mut safety = 0u8;
+            while entry.merged.len() < needed_len && (!entry.mr_done || !entry.cf_done) && safety < 5 {
+                safety += 1;
+                let batch = size.max(24).min(40);
+
+                let (mr_res, cf_res) = tokio::join!(
+                    async {
+                        if entry.mr_done {
+                            Ok((Vec::new(), entry.mr_total))
+                        } else {
+                            search_modrinth_internal(
+                                &client,
+                                &query,
+                                &mc_version,
+                                &loader,
+                                &ptype,
+                                entry.mr_offset,
+                                batch,
+                            )
+                            .await
+                        }
+                    },
+                    async {
+                        if entry.cf_done {
+                            Ok((Vec::new(), entry.cf_total))
+                        } else {
+                            search_curseforge_internal(
+                                &client,
+                                &query,
+                                &mc_version,
+                                &loader,
+                                &ptype,
+                                entry.cf_offset,
+                                batch,
+                            )
+                            .await
+                        }
+                    }
+                );
+
+                let (mr, mr_total) = mr_res.unwrap_or((Vec::new(), entry.mr_total));
+                let (cf, cf_total) = cf_res.unwrap_or((Vec::new(), entry.cf_total));
+
+                if !entry.mr_done {
+                    entry.mr_total = mr_total;
+                    entry.mr_offset += mr.len() as u32;
+                    if (mr.len() as u32) < batch {
+                        entry.mr_done = true;
+                    }
+                }
+                if !entry.cf_done {
+                    entry.cf_total = cf_total;
+                    entry.cf_offset += cf.len() as u32;
+                    if (cf.len() as u32) < batch {
+                        entry.cf_done = true;
+                    }
+                }
+
+                // Filter Modrinth against already-emitted items (Modrinth checked first!)
+                let mut mr_unique = Vec::new();
+                for m in mr {
+                    let tk = clean_title_key(&m.title);
+                    let sk = clean_slug_key(&m.slug);
+                    if (!tk.is_empty() && entry.seen_titles.contains(&tk))
+                        || (!sk.is_empty() && entry.seen_slugs.contains(&sk))
+                    {
+                        continue;
+                    }
+                    if !tk.is_empty() {
+                        entry.seen_titles.insert(tk);
+                    }
+                    if !sk.is_empty() {
+                        entry.seen_slugs.insert(sk);
+                    }
+                    mr_unique.push(m);
+                }
+
+                // Filter CurseForge against all seen items (including Modrinth batch above & previous pages)
+                let mut cf_unique = Vec::new();
+                for c in cf {
+                    let tk = clean_title_key(&c.title);
+                    let sk = clean_slug_key(&c.slug);
+                    if (!tk.is_empty() && entry.seen_titles.contains(&tk))
+                        || (!sk.is_empty() && entry.seen_slugs.contains(&sk))
+                    {
+                        continue;
+                    }
+                    if !tk.is_empty() {
+                        entry.seen_titles.insert(tk);
+                    }
+                    if !sk.is_empty() {
+                        entry.seen_slugs.insert(sk);
+                    }
+                    cf_unique.push(c);
+                }
+
+                // Interleave Modrinth and unique CurseForge items
+                let mut mi = 0usize;
+                let mut ci = 0usize;
+                while mi < mr_unique.len() || ci < cf_unique.len() {
+                    if mi < mr_unique.len() {
+                        entry.merged.push(mr_unique[mi].clone());
+                        mi += 1;
+                    }
+                    if ci < cf_unique.len() {
+                        entry.merged.push(cf_unique[ci].clone());
+                        ci += 1;
+                    }
                 }
             }
 
-            // Keep only CurseForge items that are NOT already present in Modrinth
-            let mut cf_unique = Vec::new();
-            for c in cf {
-                let tk = clean_title_key(&c.title);
-                let sk = clean_slug_key(&c.slug);
-                if (!tk.is_empty() && seen_titles.contains(&tk))
-                    || (!sk.is_empty() && seen_slugs.contains(&sk))
-                {
-                    continue;
-                }
-                if !tk.is_empty() {
-                    seen_titles.insert(tk);
-                }
-                if !sk.is_empty() {
-                    seen_slugs.insert(sk);
-                }
-                cf_unique.push(c);
-            }
+            let start = (page * size) as usize;
+            let end = ((page + 1) * size) as usize;
+            let page_items = if start < entry.merged.len() {
+                entry.merged[start..end.min(entry.merged.len())].to_vec()
+            } else {
+                Vec::new()
+            };
+            let total_hits = entry.mr_total.max(entry.cf_total).max(entry.merged.len() as u64);
 
-            // Interleave Modrinth and unique CurseForge items ("a bit of each") up to `size`
-            let mut merged = Vec::with_capacity(size as usize);
-            let mut mi = 0usize;
-            let mut ci = 0usize;
-            while merged.len() < size as usize && (mi < mr.len() || ci < cf_unique.len()) {
-                if mi < mr.len() {
-                    merged.push(mr[mi].clone());
-                    mi += 1;
-                }
-                if merged.len() < size as usize && ci < cf_unique.len() {
-                    merged.push(cf_unique[ci].clone());
-                    ci += 1;
-                }
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(cache_key, entry);
             }
 
             Ok(ModSearchPage {
-                items: merged,
-                total_hits: mr_total.max(cf_total),
+                items: page_items,
+                total_hits,
                 page,
                 page_size: size,
             })
@@ -605,6 +687,10 @@ pub async fn get_mod_details(
                     id: v.id,
                     name: v.name,
                     version_number: v.version_number,
+                    version_type: v
+                        .version_type
+                        .unwrap_or_else(|| "release".to_string())
+                        .to_lowercase(),
                     game_versions: v.game_versions,
                     loaders: v.loaders,
                     file_name: f.filename.clone(),
@@ -612,7 +698,6 @@ pub async fn get_mod_details(
                     size_bytes: f.size,
                 })
             })
-            .take(60)
             .collect();
 
         let gallery = proj
@@ -666,21 +751,30 @@ pub async fn get_mod_details(
             Err(_) => String::new(),
         };
 
-        let files_url = format!("https://api.curseforge.com/v1/mods/{id}/files?pageSize=50");
-
-        let files_res: CfFilesResponse = client
-            .get(&files_url)
-            .header("x-api-key", EMBEDDED_CURSEFORGE_KEY)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .json()
-            .await
-            .map_err(|e| e.to_string())?;
+        let mut cf_files: Vec<CfFile> = Vec::new();
+        for idx in [0u32, 50, 100, 150] {
+            let files_url = format!(
+                "https://api.curseforge.com/v1/mods/{id}/files?pageSize=50&index={idx}"
+            );
+            let res = client
+                .get(&files_url)
+                .header("x-api-key", EMBEDDED_CURSEFORGE_KEY)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !res.status().is_success() {
+                break;
+            }
+            let page_res: CfFilesResponse = res.json().await.map_err(|e| e.to_string())?;
+            let count = page_res.data.len();
+            cf_files.extend(page_res.data);
+            if count < 50 {
+                break;
+            }
+        }
 
         let known_loaders = ["forge", "fabric", "neoforge", "quilt"];
-        let versions = files_res
-            .data
+        let versions = cf_files
             .into_iter()
             .filter_map(|f| {
                 let url = f.download_url?;
@@ -693,10 +787,16 @@ pub async fn get_mod_details(
                         mc_vers.push(gv);
                     }
                 }
+                let vtype = match f.release_type.unwrap_or(1) {
+                    2 => "beta".to_string(),
+                    3 => "alpha".to_string(),
+                    _ => "release".to_string(),
+                };
                 Some(ModFileVersion {
                     id: f.id.to_string(),
                     name: f.display_name,
                     version_number: f.file_name.clone(),
+                    version_type: vtype,
                     game_versions: mc_vers,
                     loaders: loaders_list,
                     file_name: f.file_name,
@@ -749,6 +849,8 @@ struct CachedContentMeta {
     pub title: Option<String>,
     pub author: Option<String>,
     pub icon_url: Option<String>,
+    #[serde(default)]
+    pub project_key: Option<String>,
 }
 
 fn load_content_meta_map(inst_dir: &Path) -> std::collections::HashMap<String, CachedContentMeta> {
@@ -767,8 +869,9 @@ fn save_content_meta_entry(
     title: Option<String>,
     author: Option<String>,
     icon_url: Option<String>,
+    project_key: Option<String>,
 ) {
-    if title.is_none() && author.is_none() && icon_url.is_none() {
+    if title.is_none() && author.is_none() && icon_url.is_none() && project_key.is_none() {
         return;
     }
     let mut map = load_content_meta_map(inst_dir);
@@ -778,10 +881,60 @@ fn save_content_meta_entry(
             title,
             author,
             icon_url,
+            project_key,
         },
     );
     if let Ok(json) = serde_json::to_string_pretty(&map) {
         let _ = fs::write(inst_dir.join("karpi_mods_meta.json"), json);
+    }
+}
+
+fn remove_old_mod_versions(
+    inst_dir: &Path,
+    dest_dir: &Path,
+    new_file_name: &str,
+    project_key: Option<&str>,
+    replace_file_name: Option<&str>,
+) {
+    let mut to_remove: Vec<String> = Vec::new();
+    if let Some(old_fn) = replace_file_name {
+        let clean = old_fn.trim().trim_end_matches(".disabled");
+        if !clean.is_empty() && clean != new_file_name {
+            to_remove.push(clean.to_string());
+        }
+    }
+
+    let mut map = load_content_meta_map(inst_dir);
+    if let Some(pk) = project_key {
+        if !pk.trim().is_empty() {
+            for (fname, meta) in &map {
+                if fname != new_file_name && meta.project_key.as_deref() == Some(pk) {
+                    if !to_remove.contains(fname) {
+                        to_remove.push(fname.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut changed = false;
+    for old in to_remove {
+        let p1 = dest_dir.join(&old);
+        let p2 = dest_dir.join(format!("{old}.disabled"));
+        if p1.exists() {
+            let _ = fs::remove_file(&p1);
+        }
+        if p2.exists() {
+            let _ = fs::remove_file(&p2);
+        }
+        if map.remove(&old).is_some() {
+            changed = true;
+        }
+    }
+    if changed {
+        if let Ok(json) = serde_json::to_string_pretty(&map) {
+            let _ = fs::write(inst_dir.join("karpi_mods_meta.json"), json);
+        }
     }
 }
 
@@ -795,13 +948,23 @@ pub async fn install_mod_file(
     title: Option<String>,
     author: Option<String>,
     icon_url: Option<String>,
+    project_key: Option<String>,
+    replace_file_name: Option<String>,
 ) -> Result<String, String> {
     let inst_dir = instance_dir(&app, &instance_id);
     let folder = target_folder_name(project_type.as_deref());
     let dest_dir = inst_dir.join(folder);
     fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
 
-    save_content_meta_entry(&inst_dir, &file_name, title, author, icon_url);
+    remove_old_mod_versions(
+        &inst_dir,
+        &dest_dir,
+        &file_name,
+        project_key.as_deref(),
+        replace_file_name.as_deref(),
+    );
+
+    save_content_meta_entry(&inst_dir, &file_name, title, author, icon_url, project_key);
 
     let target = dest_dir.join(&file_name);
     if target.exists() {
@@ -963,6 +1126,8 @@ async fn install_with_deps_recursive(
         None,
         None,
         None,
+        None,
+        None,
     )
     .await?;
 
@@ -1022,7 +1187,8 @@ pub async fn quick_install_mod(
 
     if !installed_name.is_empty() {
         let inst_dir = instance_dir(&app, &instance_id);
-        save_content_meta_entry(&inst_dir, &installed_name, title, author, icon_url);
+        let pk = format!("{source}-{mod_id}");
+        save_content_meta_entry(&inst_dir, &installed_name, title, author, icon_url, Some(pk));
     }
 
     Ok(installed_name)

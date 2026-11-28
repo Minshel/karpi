@@ -74,6 +74,8 @@ export interface Translations {
   noScreenshots: string;
   allVersionsOpt: string;
   allLoadersOpt: string;
+  versionTypeLabel: string;
+  allTypesOpt: string;
   matchInstanceBtn: string;
   noFilesForFilter: string;
   downloadBtn: string;
@@ -259,6 +261,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     noScreenshots: 'No screenshots in gallery.',
     allVersionsOpt: 'All versions',
     allLoadersOpt: 'All loaders',
+    versionTypeLabel: 'Type',
+    allTypesOpt: 'All types',
     matchInstanceBtn: 'Match instance',
     noFilesForFilter: 'No files match the selected filters.',
     downloadBtn: 'Download',
@@ -442,6 +446,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     noScreenshots: 'У этого мода нет скриншотов в галерее.',
     allVersionsOpt: 'Все версии',
     allLoadersOpt: 'Все загрузчики',
+    versionTypeLabel: 'Тип',
+    allTypesOpt: 'Все типы',
     matchInstanceBtn: 'Под мою сборку',
     noFilesForFilter: 'Нет файлов под выбранные фильтры.',
     downloadBtn: 'Скачать',
@@ -625,6 +631,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     noScreenshots: 'Aucune capture dans la galerie.',
     allVersionsOpt: 'Toutes les versions',
     allLoadersOpt: 'Tous les loaders',
+    versionTypeLabel: 'Type',
+    allTypesOpt: 'Tous les types',
     matchInstanceBtn: 'Pour mon instance',
     noFilesForFilter: 'Aucun fichier pour ces filtres.',
     downloadBtn: 'Télécharger',
@@ -808,6 +816,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     noScreenshots: 'Keine Screenshots in der Galerie.',
     allVersionsOpt: 'Alle Versionen',
     allLoadersOpt: 'Alle Loader',
+    versionTypeLabel: 'Typ',
+    allTypesOpt: 'Alle Typen',
     matchInstanceBtn: 'Passend zur Instanz',
     noFilesForFilter: 'Keine Dateien für diese Filter.',
     downloadBtn: 'Herunterladen',
@@ -991,6 +1001,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     noScreenshots: 'No hay capturas en la galería.',
     allVersionsOpt: 'Todas las versiones',
     allLoadersOpt: 'Todos los cargadores',
+    versionTypeLabel: 'Tipo',
+    allTypesOpt: 'Todos los tipos',
     matchInstanceBtn: 'Para mi instancia',
     noFilesForFilter: 'No hay archivos para estos filtros.',
     downloadBtn: 'Descargar',

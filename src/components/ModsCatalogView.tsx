@@ -37,6 +37,7 @@ interface ModsCatalogViewProps {
 }
 
 const PAGE_SIZE = 24;
+const VER_PAGE_SIZE = 15;
 
 export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
   instances,
@@ -63,6 +64,8 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [verFilterMc, setVerFilterMc] = useState<string>('all');
   const [verFilterLoader, setVerFilterLoader] = useState<string>('all');
+  const [verFilterType, setVerFilterType] = useState<string>('all');
+  const [verPage, setVerPage] = useState(0);
 
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [installedFiles, setInstalledFiles] = useState<Record<string, boolean>>({});
@@ -174,6 +177,8 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
     setDetailTab('description');
     setVerFilterMc('all');
     setVerFilterLoader('all');
+    setVerFilterType('all');
+    setVerPage(0);
     try {
       const d = await invoke<ModDetail>('get_mod_details', {
         source: item.source,
@@ -202,20 +207,31 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
       return;
     }
     setInstallingId(verId);
+    const modKey = detail ? `${detail.source}-${detail.id}` : null;
+    let prevFileName: string | null = null;
+    if (modKey) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(`karpi_mods_map_${targetInstance.id}`) || '{}') as Record<string, string>;
+        prevFileName = saved[modKey] ?? null;
+      } catch {}
+    }
+
     try {
       await invoke<string>('install_mod_file', {
         instanceId: targetInstance.id,
         downloadUrl: url,
         fileName,
-        projectType: contentKind,
+        projectType: effectiveKind,
         title: detail?.title ?? null,
         author: detail?.author ?? null,
         iconUrl: detail?.icon_url ?? null,
+        projectKey: modKey,
+        replaceFileName: prevFileName,
       });
-      if (detail) {
-        rememberInstalledMod(targetInstance.id, `${detail.source}-${detail.id}`, fileName);
+      if (modKey) {
+        rememberInstalledMod(targetInstance.id, modKey, fileName);
       }
-      setInstalledFiles((prev) => ({ ...prev, [verId]: true }));
+      setInstalledFiles({ [verId]: true });
       await syncInstalledFromDisk(targetInstance.id);
       onModInstalled();
       onNotify(`${fileName} -> ${targetInstance.name}`, 'success');
@@ -604,8 +620,17 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
                   const okMc = verFilterMc === 'all' || v.game_versions.includes(verFilterMc);
                   const okLoader =
                     verFilterLoader === 'all' || v.loaders.includes(verFilterLoader);
-                  return okMc && okLoader;
+                  const vtype = (v.version_type || 'release').toLowerCase();
+                  const okType = verFilterType === 'all' || vtype === verFilterType;
+                  return okMc && okLoader && okType;
                 });
+
+                const totalVerPages = Math.max(1, Math.ceil(filteredVersions.length / VER_PAGE_SIZE));
+                const safeVerPage = Math.min(verPage, totalVerPages - 1);
+                const pagedVersions = filteredVersions.slice(
+                  safeVerPage * VER_PAGE_SIZE,
+                  (safeVerPage + 1) * VER_PAGE_SIZE
+                );
 
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -626,7 +651,10 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
                         </span>
                         <select
                           value={verFilterMc}
-                          onChange={(e) => setVerFilterMc(e.target.value)}
+                          onChange={(e) => {
+                            setVerFilterMc(e.target.value);
+                            setVerPage(0);
+                          }}
                           style={{
                             backgroundColor: '#0c0d10',
                             border: '1px solid var(--border-bright)',
@@ -652,7 +680,10 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
                         </span>
                         <select
                           value={verFilterLoader}
-                          onChange={(e) => setVerFilterLoader(e.target.value)}
+                          onChange={(e) => {
+                            setVerFilterLoader(e.target.value);
+                            setVerPage(0);
+                          }}
                           style={{
                             backgroundColor: '#0c0d10',
                             border: '1px solid var(--border-bright)',
@@ -672,6 +703,33 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
                         </select>
                       </div>
 
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                          {t.versionTypeLabel}:
+                        </span>
+                        <select
+                          value={verFilterType}
+                          onChange={(e) => {
+                            setVerFilterType(e.target.value);
+                            setVerPage(0);
+                          }}
+                          style={{
+                            backgroundColor: '#0c0d10',
+                            border: '1px solid var(--border-bright)',
+                            padding: '5px 8px',
+                            color: '#fff',
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: '12px',
+                            outline: 'none',
+                          }}
+                        >
+                          <option value="all">{t.allTypesOpt}</option>
+                          <option value="release">Release</option>
+                          <option value="beta">Beta</option>
+                          <option value="alpha">Alpha</option>
+                        </select>
+                      </div>
+
                       {targetInstance && (
                         <button
                           onClick={() => {
@@ -685,6 +743,7 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
                                 ? targetInstance.loader.toLowerCase()
                                 : 'all'
                             );
+                            setVerPage(0);
                           }}
                           style={{
                             marginLeft: 'auto',
@@ -701,7 +760,7 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
                       )}
                     </div>
 
-                    {filteredVersions.length === 0 ? (
+                    {pagedVersions.length === 0 ? (
                       <div
                         style={{
                           padding: '20px',
@@ -713,93 +772,170 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
                         {t.noFilesForFilter}
                       </div>
                     ) : (
-                      filteredVersions.map((ver) => {
-                        const isInst = installingId === ver.id;
-                        const isDone = installedFiles[ver.id] || diskModNames.has(ver.file_name);
-                        return (
+                      <>
+                        {pagedVersions.map((ver) => {
+                          const isInst = installingId === ver.id;
+                          const isDone = diskModNames.has(ver.file_name);
+                          const vtype = (ver.version_type || 'release').toLowerCase();
+                          const typeColor =
+                            vtype === 'alpha' ? '#f87171' : vtype === 'beta' ? '#fbbf24' : '#4ade80';
+                          const typeBg =
+                            vtype === 'alpha'
+                              ? 'rgba(239,68,68,0.14)'
+                              : vtype === 'beta'
+                                ? 'rgba(245,158,11,0.14)'
+                                : 'rgba(34,197,94,0.14)';
+                          return (
+                            <div
+                              key={ver.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                padding: '10px 12px',
+                                backgroundColor: 'var(--bg-card)',
+                                border: '1px solid var(--border)',
+                                gap: '12px',
+                              }}
+                            >
+                              <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                                <div style={{ fontSize: '13px', color: '#fff', fontFamily: 'var(--font-mono)' }}>
+                                  {ver.file_name}
+                                </div>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
+                                  <span
+                                    style={{
+                                      fontSize: '11px',
+                                      fontFamily: 'var(--font-mono)',
+                                      padding: '1px 6px',
+                                      backgroundColor: typeBg,
+                                      border: `1px solid ${typeColor}`,
+                                      color: typeColor,
+                                      textTransform: 'uppercase',
+                                    }}
+                                  >
+                                    {vtype}
+                                  </span>
+                                  {ver.game_versions.slice(0, 5).map((gv) => (
+                                    <span
+                                      key={gv}
+                                      style={{
+                                        fontSize: '11px',
+                                        fontFamily: 'var(--font-mono)',
+                                        padding: '1px 6px',
+                                        backgroundColor: '#1f2430',
+                                        border: '1px solid var(--border-bright)',
+                                        color: '#e5e7eb',
+                                      }}
+                                    >
+                                      MC {gv}
+                                    </span>
+                                  ))}
+                                  {ver.loaders.map((ld) => (
+                                    <span
+                                      key={ld}
+                                      style={{
+                                        fontSize: '11px',
+                                        fontFamily: 'var(--font-mono)',
+                                        padding: '1px 6px',
+                                        backgroundColor: 'var(--accent-dim)',
+                                        border: '1px solid var(--accent)',
+                                        color: 'var(--accent-text)',
+                                      }}
+                                    >
+                                      {ld}
+                                    </span>
+                                  ))}
+                                  <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                                    {(ver.size_bytes / 1024).toFixed(0)} KB
+                                  </span>
+                                </div>
+                              </div>
+                              <button
+                                disabled={isInst || !targetInstance}
+                                onClick={() => handleInstallFile(ver.id, ver.download_url, ver.file_name)}
+                                style={{
+                                  padding: '7px 14px',
+                                  border: 'none',
+                                  backgroundColor: isDone ? '#16a34a' : 'var(--accent)',
+                                  color: isDone ? '#fff' : 'var(--on-accent)',
+                                  fontSize: '12.5px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  cursor: 'pointer',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {isInst ? (
+                                  t.downloadingBtn
+                                ) : isDone ? (
+                                  <>
+                                    <Check size={13} /> {t.installedBtn}
+                                  </>
+                                ) : (
+                                  <>
+                                    <Download size={13} /> {t.downloadBtn}
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })}
+
+                        {totalVerPages > 1 && (
                           <div
-                            key={ver.id}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'space-between',
-                              padding: '10px 12px',
+                              padding: '10px 14px',
                               backgroundColor: 'var(--bg-card)',
                               border: '1px solid var(--border)',
-                              gap: '12px',
+                              marginTop: '2px',
                             }}
                           >
-                            <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                              <div style={{ fontSize: '13px', color: '#fff', fontFamily: 'var(--font-mono)' }}>
-                                {ver.file_name}
-                              </div>
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
-                                {ver.game_versions.slice(0, 5).map((gv) => (
-                                  <span
-                                    key={gv}
-                                    style={{
-                                      fontSize: '11px',
-                                      fontFamily: 'var(--font-mono)',
-                                      padding: '1px 6px',
-                                      backgroundColor: '#1f2430',
-                                      border: '1px solid var(--border-bright)',
-                                      color: '#e5e7eb',
-                                    }}
-                                  >
-                                    MC {gv}
-                                  </span>
-                                ))}
-                                {ver.loaders.map((ld) => (
-                                  <span
-                                    key={ld}
-                                    style={{
-                                      fontSize: '11px',
-                                      fontFamily: 'var(--font-mono)',
-                                      padding: '1px 6px',
-                                      backgroundColor: 'var(--accent-dim)',
-                                      border: '1px solid var(--accent)',
-                                      color: 'var(--accent-text)',
-                                    }}
-                                  >
-                                    {ld}
-                                  </span>
-                                ))}
-                                <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                                  {(ver.size_bytes / 1024).toFixed(0)} KB
-                                </span>
-                              </div>
+                            <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                              {t.pageLabel} <strong style={{ color: '#fff' }}>{safeVerPage + 1}</strong> {t.ofLabel}{' '}
+                              <strong style={{ color: '#fff' }}>{totalVerPages}</strong> ({t.totalLabel} {filteredVersions.length})
+                            </span>
+                            <div style={{ display: 'flex', gap: '6px' }}>
+                              <button
+                                disabled={safeVerPage === 0}
+                                onClick={() => setVerPage(safeVerPage - 1)}
+                                style={{
+                                  padding: '6px 12px',
+                                  border: '1px solid var(--border-bright)',
+                                  backgroundColor: safeVerPage === 0 ? 'transparent' : 'var(--bg-hover)',
+                                  color: safeVerPage === 0 ? 'var(--text-muted)' : '#fff',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  cursor: safeVerPage === 0 ? 'default' : 'pointer',
+                                }}
+                              >
+                                <ChevronLeft size={14} /> {t.prevBtn}
+                              </button>
+                              <button
+                                disabled={safeVerPage + 1 >= totalVerPages}
+                                onClick={() => setVerPage(safeVerPage + 1)}
+                                style={{
+                                  padding: '6px 12px',
+                                  border: '1px solid var(--accent)',
+                                  backgroundColor: safeVerPage + 1 >= totalVerPages ? 'transparent' : 'var(--accent)',
+                                  color: safeVerPage + 1 >= totalVerPages ? 'var(--text-muted)' : 'var(--on-accent)',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  cursor: safeVerPage + 1 >= totalVerPages ? 'default' : 'pointer',
+                                }}
+                              >
+                                {t.nextBtn} <ChevronRight size={14} />
+                              </button>
                             </div>
-                            <button
-                              disabled={isInst || !targetInstance}
-                              onClick={() => handleInstallFile(ver.id, ver.download_url, ver.file_name)}
-                              style={{
-                                padding: '7px 14px',
-                                border: 'none',
-                                backgroundColor: isDone ? '#16a34a' : 'var(--accent)',
-                                color: isDone ? '#fff' : 'var(--on-accent)',
-                                fontSize: '12.5px',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                cursor: 'pointer',
-                                flexShrink: 0,
-                              }}
-                            >
-                              {isInst ? (
-                                t.downloadingBtn
-                              ) : isDone ? (
-                                <>
-                                  <Check size={13} /> {t.installedBtn}
-                                </>
-                              ) : (
-                                <>
-                                  <Download size={13} /> {t.downloadBtn}
-                                </>
-                              )}
-                            </button>
                           </div>
-                        );
-                      })
+                        )}
+                      </>
                     )}
                   </div>
                 );

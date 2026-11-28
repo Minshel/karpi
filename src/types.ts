@@ -90,6 +90,7 @@ export interface ModFileVersion {
   id: string;
   name: string;
   version_number: string;
+  version_type?: 'release' | 'beta' | 'alpha' | string;
   game_versions: string[];
   loaders: string[];
   file_name: string;

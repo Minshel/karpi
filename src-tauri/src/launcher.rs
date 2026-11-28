@@ -713,12 +713,18 @@ async fn launch_instance_inner(
             let shared_c = shared_dir.clone();
             let inst_p = installer_path.clone();
             let output = tokio::task::spawn_blocking(move || {
-                Command::new(&java_exe)
+                let mut installer_cmd = Command::new(&java_exe);
+                installer_cmd
                     .arg("-jar")
                     .arg(&inst_p)
                     .arg("--installClient")
-                    .arg(&shared_c)
-                    .output()
+                    .arg(&shared_c);
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    installer_cmd.creation_flags(0x08000000);
+                }
+                installer_cmd.output()
             })
             .await
             .map_err(|e| e.to_string())?
@@ -974,6 +980,11 @@ async fn launch_instance_inner(
 
     let mut cmd = Command::new(&cfg.java_path);
     cmd.current_dir(&inst_dir);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
     #[cfg(target_os = "macos")]
     cmd.arg("-XstartOnFirstThread");
     cmd.arg(format!("-Xmx{}G", inst.ram_gb));
