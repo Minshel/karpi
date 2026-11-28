@@ -868,37 +868,6 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
               {t.modsSubtitle} ({totalHits.toLocaleString()})
             </p>
           </div>
-
-          {contentKind === 'mod' && (
-            <div style={{ display: 'flex', border: '1px solid var(--border)', marginLeft: '10px' }}>
-              <button
-                onClick={() => setModsSubTab('mod')}
-                style={{
-                  padding: '6px 14px',
-                  border: 'none',
-                  backgroundColor: modsSubTab === 'mod' ? 'var(--accent)' : 'var(--bg-card)',
-                  color: modsSubTab === 'mod' ? 'var(--on-accent)' : 'var(--text-secondary)',
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                }}
-              >
-                {t.modsTabLabel}
-              </button>
-              <button
-                onClick={() => setModsSubTab('modpack')}
-                style={{
-                  padding: '6px 14px',
-                  border: 'none',
-                  backgroundColor: modsSubTab === 'modpack' ? 'var(--accent)' : 'var(--bg-card)',
-                  color: modsSubTab === 'modpack' ? 'var(--on-accent)' : 'var(--text-secondary)',
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                }}
-              >
-                {t.modpacksTab}
-              </button>
-            </div>
-          )}
         </div>
 
         {!isModpackMode && (
@@ -955,34 +924,68 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
         </div>
       )}
 
-      {/* 3 Source Tabs + Search */}
+      {/* 3 Source Tabs + Mods/Modpacks + Search */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', border: '1px solid var(--border)' }}>
-          {(
-            [
-              { id: 'modrinth', label: 'Modrinth' },
-              { id: 'curseforge', label: 'CurseForge' },
-              { id: 'combined', label: t.combinedTab },
-            ] as { id: ModSourceTab; label: string }[]
-          ).map((tb) => {
-            const active = sourceTab === tb.id;
-            return (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', border: '1px solid var(--border)' }}>
+            {(
+              [
+                { id: 'modrinth', label: 'Modrinth' },
+                { id: 'curseforge', label: 'CurseForge' },
+                { id: 'combined', label: t.combinedTab },
+              ] as { id: ModSourceTab; label: string }[]
+            ).map((tb) => {
+              const active = sourceTab === tb.id;
+              return (
+                <button
+                  key={tb.id}
+                  onClick={() => setSourceTab(tb.id)}
+                  style={{
+                    padding: '8px 16px',
+                    border: 'none',
+                    borderRight: '1px solid var(--border)',
+                    backgroundColor: active ? 'var(--accent)' : 'var(--bg-card)', color: active ? 'var(--on-accent)' : 'var(--text-secondary)',
+                    fontSize: '13px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {tb.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {contentKind === 'mod' && (
+            <div style={{ display: 'flex', border: '1px solid var(--border)' }}>
               <button
-                key={tb.id}
-                onClick={() => setSourceTab(tb.id)}
+                onClick={() => setModsSubTab('mod')}
                 style={{
-                  padding: '8px 16px',
+                  padding: '8px 14px',
                   border: 'none',
                   borderRight: '1px solid var(--border)',
-                  backgroundColor: active ? 'var(--accent)' : 'var(--bg-card)', color: active ? 'var(--on-accent)' : 'var(--text-secondary)',
+                  backgroundColor: modsSubTab === 'mod' ? 'var(--accent)' : 'var(--bg-card)',
+                  color: modsSubTab === 'mod' ? 'var(--on-accent)' : 'var(--text-secondary)',
                   fontSize: '13px',
                   cursor: 'pointer',
                 }}
               >
-                {tb.label}
+                {t.modsTabLabel}
               </button>
-            );
-          })}
+              <button
+                onClick={() => setModsSubTab('modpack')}
+                style={{
+                  padding: '8px 14px',
+                  border: 'none',
+                  backgroundColor: modsSubTab === 'modpack' ? 'var(--accent)' : 'var(--bg-card)',
+                  color: modsSubTab === 'modpack' ? 'var(--on-accent)' : 'var(--text-secondary)',
+                  fontSize: '13px',
+                  cursor: 'pointer',
+                }}
+              >
+                {t.modpacksTab}
+              </button>
+            </div>
+          )}
         </div>
 
         <form

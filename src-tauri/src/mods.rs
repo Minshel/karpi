@@ -441,45 +441,113 @@ pub async fn search_mods(
             })
         }
         "combined" => {
-            let half = size / 2;
-            let half_offset = page * half;
-            let (mr, mr_total) = search_modrinth_internal(
-                &client,
-                &query,
-                &mc_version,
-                &loader,
-                &ptype,
-                half_offset,
-                half,
-            )
-            .await
-            .unwrap_or((Vec::new(), 0));
-
-            let (cf, cf_total) = search_curseforge_internal(
-                &client,
-                &query,
-                &mc_version,
-                &loader,
-                &ptype,
-                half_offset,
-                half,
-            )
-            .await
-            .unwrap_or((Vec::new(), 0));
-
-            let mut merged = Vec::new();
-            let max_len = mr.len().max(cf.len());
-            for i in 0..max_len {
-                if let Some(m) = mr.get(i) {
-                    merged.push(m.clone());
+            fn clean_title_key(raw: &str) -> String {
+                let mut stripped = String::with_capacity(raw.len());
+                let mut depth_paren = 0u32;
+                let mut depth_brack = 0u32;
+                for ch in raw.chars() {
+                    match ch {
+                        '(' => depth_paren += 1,
+                        ')' => depth_paren = depth_paren.saturating_sub(1),
+                        '[' => depth_brack += 1,
+                        ']' => depth_brack = depth_brack.saturating_sub(1),
+                        _ if depth_paren == 0 && depth_brack == 0 => stripped.push(ch),
+                        _ => {}
+                    }
                 }
-                if let Some(c) = cf.get(i) {
-                    merged.push(c.clone());
+                stripped
+                    .to_lowercase()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .collect()
+            }
+
+            fn clean_slug_key(raw: &str) -> String {
+                raw.to_lowercase()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .collect()
+            }
+
+            let half = (size / 2).max(1);
+            let mr_offset = page * half;
+            let cf_offset = page * half;
+            let cf_fetch_limit = (size).min(40);
+
+            let (mr_res, cf_res) = tokio::join!(
+                search_modrinth_internal(
+                    &client,
+                    &query,
+                    &mc_version,
+                    &loader,
+                    &ptype,
+                    mr_offset,
+                    half,
+                ),
+                search_curseforge_internal(
+                    &client,
+                    &query,
+                    &mc_version,
+                    &loader,
+                    &ptype,
+                    cf_offset,
+                    cf_fetch_limit,
+                )
+            );
+
+            let (mr, mr_total) = mr_res.unwrap_or((Vec::new(), 0));
+            let (cf, cf_total) = cf_res.unwrap_or((Vec::new(), 0));
+
+            let mut seen_titles = std::collections::HashSet::new();
+            let mut seen_slugs = std::collections::HashSet::new();
+            for m in &mr {
+                let tk = clean_title_key(&m.title);
+                let sk = clean_slug_key(&m.slug);
+                if !tk.is_empty() {
+                    seen_titles.insert(tk);
+                }
+                if !sk.is_empty() {
+                    seen_slugs.insert(sk);
                 }
             }
+
+            // Keep only CurseForge items that are NOT already present in Modrinth
+            let mut cf_unique = Vec::new();
+            for c in cf {
+                let tk = clean_title_key(&c.title);
+                let sk = clean_slug_key(&c.slug);
+                if (!tk.is_empty() && seen_titles.contains(&tk))
+                    || (!sk.is_empty() && seen_slugs.contains(&sk))
+                {
+                    continue;
+                }
+                if !tk.is_empty() {
+                    seen_titles.insert(tk);
+                }
+                if !sk.is_empty() {
+                    seen_slugs.insert(sk);
+                }
+                cf_unique.push(c);
+            }
+
+            // Interleave Modrinth and unique CurseForge items ("a bit of each") up to `size`
+            let mut merged = Vec::with_capacity(size as usize);
+            let mut mi = 0usize;
+            let mut ci = 0usize;
+            while merged.len() < size as usize && (mi < mr.len() || ci < cf_unique.len()) {
+                if mi < mr.len() {
+                    merged.push(mr[mi].clone());
+                    mi += 1;
+                }
+                if merged.len() < size as usize && ci < cf_unique.len() {
+                    merged.push(cf_unique[ci].clone());
+                    ci += 1;
+                }
+            }
+
             Ok(ModSearchPage {
                 items: merged,
-                total_hits: mr_total + cf_total,
+                total_hits: mr_total.max(cf_total),
                 page,
                 page_size: size,
             })
