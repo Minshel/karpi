@@ -1,6 +1,6 @@
 @font-face {
-  font-family: 'MinecraftFive';
-  src: url('./assets/MinecraftFive-Regular.ttf') format('truetype');
+  font-family: 'MinecraftOriginal';
+  src: url('./assets/Minecraft-Original.ttf') format('truetype');
   font-weight: normal;
   font-style: normal;
   font-display: swap;
@@ -29,8 +29,8 @@
   --teal: #06b6d4;
   --red: #ef4444;
 
-  --font-pixel: 'MinecraftFive', 'Pixelify Sans', sans-serif;
-  --font-mono: 'JetBrains Mono', Consolas, monospace;
+  --font-pixel: 'MinecraftOriginal', sans-serif;
+  --font-mono: 'MinecraftOriginal', monospace;
 }
 
 * {
@@ -54,8 +54,9 @@ body,
   font-weight: 400;
   font-size: 15px;
   line-height: 1.4;
-  -webkit-font-smoothing: none;
-  font-smooth: never;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 h1,
@@ -175,4 +176,86 @@ button {
   padding-left: 12px;
   color: var(--text-secondary);
   margin: 8px 0;
+}
+
+@keyframes karpiPageIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes karpiModalIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes karpiToastIn {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.karpi-page-enter {
+  animation: karpiPageIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.karpi-modal-enter {
+  animation: karpiModalIn 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.karpi-toast-enter {
+  animation: karpiToastIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.karpi-card {
+  transition: transform 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.karpi-card:hover {
+  transform: translateY(-2px);
+}
+
+button {
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+@keyframes karpiCardWobble {
+  0% { transform: rotate(-1.6deg) scale(1.04); }
+  50% { transform: rotate(1.6deg) scale(1.04); }
+  100% { transform: rotate(-1.6deg) scale(1.04); }
+}
+
+@keyframes karpiDropLand {
+  0% { transform: scale(1.07); border-color: var(--accent); }
+  55% { transform: scale(0.96); }
+  100% { transform: scale(1); }
+}
+
+.karpi-drag-wobble {
+  animation: karpiCardWobble 0.42s ease-in-out infinite;
+  transform-origin: top center;
+}
+
+.karpi-drop-land {
+  animation: karpiDropLand 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
 }

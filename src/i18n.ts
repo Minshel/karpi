@@ -106,6 +106,7 @@ export interface Translations {
   defaultRamLabel: string;
   javaPathLabel: string;
   languageLabel: string;
+  fontLabel: string;
   minimizeOnLaunchLabel: string;
   saveSettingsBtn: string;
 
@@ -176,6 +177,15 @@ export interface Translations {
   elybyManageSkinsBtn: string;
   elybySkinsHint: string;
   accountCardLabel: string;
+  modpacksTab: string;
+  favoritesSection: string;
+  newFolderBtn: string;
+  folderNamePlaceholder: string;
+  createFolderConfirmBtn: string;
+  emptyFolderDropHint: string;
+  searchInstancesPlaceholder: string;
+  sortRecent: string;
+  sortMostMods: string;
 }
 
 export const TRANSLATIONS: Record<LanguageCode, Translations> = {
@@ -281,6 +291,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     defaultRamLabel: 'Default Memory (RAM)',
     javaPathLabel: 'Java Path (java.exe)',
     languageLabel: 'Interface Language',
+    fontLabel: 'Font',
     minimizeOnLaunchLabel: 'Minimize Karpi when launching Minecraft',
     saveSettingsBtn: 'Save Settings',
 
@@ -350,6 +361,15 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     elybyManageSkinsBtn: 'Change Skin / Cape on Ely.by',
     elybySkinsHint: 'Ely.by skins and capes are managed in your Ely.by cabinet and loaded automatically via authlib-injector.',
     accountCardLabel: 'ACCOUNT',
+    modpacksTab: 'Modpacks',
+    favoritesSection: 'Favorites',
+    newFolderBtn: 'New Folder',
+    folderNamePlaceholder: 'Folder name...',
+    createFolderConfirmBtn: 'Create Folder',
+    emptyFolderDropHint: 'Drag instances or folders here',
+    searchInstancesPlaceholder: 'Search instances...',
+    sortRecent: 'Recently played',
+    sortMostMods: 'Most mods',
   },
 
   ru: {
@@ -454,6 +474,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     defaultRamLabel: 'Память по умолчанию (ОЗУ)',
     javaPathLabel: 'Путь к Java (java.exe)',
     languageLabel: 'Язык интерфейса',
+    fontLabel: 'Шрифт',
     minimizeOnLaunchLabel: 'Сворачивать Karpi при запуске Minecraft',
     saveSettingsBtn: 'Сохранить настройки',
 
@@ -523,6 +544,15 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     elybyManageSkinsBtn: 'Сменить скин / плащ на Ely.by',
     elybySkinsHint: 'Скины и плащи Ely.by настраиваются в личном кабинете Ely.by и автоматически подгружаются в игру через authlib-injector.',
     accountCardLabel: 'АККАУНТ',
+    modpacksTab: 'Сборки',
+    favoritesSection: 'Избранное',
+    newFolderBtn: 'Новая папка',
+    folderNamePlaceholder: 'Название папки...',
+    createFolderConfirmBtn: 'Создать папку',
+    emptyFolderDropHint: 'Перетащите сюда сборки или папки',
+    searchInstancesPlaceholder: 'Поиск в моих сборках...',
+    sortRecent: 'Недавно запускали',
+    sortMostMods: 'Больше модов',
   },
 
   fr: {
@@ -627,6 +657,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     defaultRamLabel: 'Mémoire par défaut (RAM)',
     javaPathLabel: 'Chemin Java (java.exe)',
     languageLabel: 'Langue de l’interface',
+    fontLabel: 'Police',
     minimizeOnLaunchLabel: 'Réduire Karpi au lancement de Minecraft',
     saveSettingsBtn: 'Enregistrer',
 
@@ -696,6 +727,15 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     elybyManageSkinsBtn: 'Changer de skin / cape sur Ely.by',
     elybySkinsHint: 'Les skins et capes Ely.by se gèrent sur ely.by et se chargent automatiquement via authlib-injector.',
     accountCardLabel: 'COMPTE',
+    modpacksTab: 'Modpacks',
+    favoritesSection: 'Favoris',
+    newFolderBtn: 'Nouveau dossier',
+    folderNamePlaceholder: 'Nom du dossier...',
+    createFolderConfirmBtn: 'Créer',
+    emptyFolderDropHint: 'Glissez des instances ou dossiers ici',
+    searchInstancesPlaceholder: 'Rechercher des instances...',
+    sortRecent: 'Jouées récemment',
+    sortMostMods: 'Plus de mods',
   },
 
   de: {
@@ -800,6 +840,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     defaultRamLabel: 'Standard-RAM',
     javaPathLabel: 'Java-Pfad (java.exe)',
     languageLabel: 'Sprache',
+    fontLabel: 'Schriftart',
     minimizeOnLaunchLabel: 'Karpi beim Start von Minecraft minimieren',
     saveSettingsBtn: 'Einstellungen speichern',
 
@@ -869,6 +910,15 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     elybyManageSkinsBtn: 'Skin / Umhang auf Ely.by ändern',
     elybySkinsHint: 'Ely.by-Skins und Umhänge werden auf ely.by verwaltet und automatisch über authlib-injector geladen.',
     accountCardLabel: 'KONTO',
+    modpacksTab: 'Modpacks',
+    favoritesSection: 'Favoriten',
+    newFolderBtn: 'Neuer Ordner',
+    folderNamePlaceholder: 'Ordnername...',
+    createFolderConfirmBtn: 'Erstellen',
+    emptyFolderDropHint: 'Instanzen oder Ordner hierher ziehen',
+    searchInstancesPlaceholder: 'Instanzen suchen...',
+    sortRecent: 'Zuletzt gespielt',
+    sortMostMods: 'Meiste Mods',
   },
 
   es: {
@@ -973,6 +1023,7 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     defaultRamLabel: 'Memoria predeterminada (RAM)',
     javaPathLabel: 'Ruta de Java (java.exe)',
     languageLabel: 'Idioma de la interfaz',
+    fontLabel: 'Fuente',
     minimizeOnLaunchLabel: 'Minimizar Karpi al iniciar Minecraft',
     saveSettingsBtn: 'Guardar ajustes',
 
@@ -1042,6 +1093,15 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     elybyManageSkinsBtn: 'Cambiar skin / capa en Ely.by',
     elybySkinsHint: 'Los skins y capas de Ely.by se gestionan en ely.by y se cargan automáticamente con authlib-injector.',
     accountCardLabel: 'CUENTA',
+    modpacksTab: 'Modpacks',
+    favoritesSection: 'Favoritos',
+    newFolderBtn: 'Nueva carpeta',
+    folderNamePlaceholder: 'Nombre de carpeta...',
+    createFolderConfirmBtn: 'Crear',
+    emptyFolderDropHint: 'Arrastra instancias o carpetas aquí',
+    searchInstancesPlaceholder: 'Buscar instancias...',
+    sortRecent: 'Jugadas recientemente',
+    sortMostMods: 'Más mods',
   },
 };
 

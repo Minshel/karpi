@@ -29,6 +29,12 @@ pub fn run() {
             instances::fetch_loader_versions,
             instances::create_instance,
             instances::update_instance,
+            instances::toggle_instance_favorite,
+            instances::set_instance_folder,
+            instances::list_instance_folders,
+            instances::create_instance_folder,
+            instances::move_instance_folder,
+            instances::delete_instance_folder,
             instances::delete_instance,
             instances::open_instance_folder,
             instances::read_instance_log,
@@ -50,6 +56,7 @@ pub fn run() {
             launcher::open_external_url,
             mrpack::pick_mrpack_file,
             mrpack::import_mrpack,
+            mrpack::install_catalog_modpack,
             mrpack::export_mrpack,
         ])
         .setup(|app| {

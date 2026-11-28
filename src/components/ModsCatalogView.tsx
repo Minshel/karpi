@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { marked } from 'marked';
 import {
   ArrowLeft,
@@ -47,6 +48,8 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
   t,
 }) => {
   const [sourceTab, setSourceTab] = useState<ModSourceTab>('modrinth');
+  const [modsSubTab, setModsSubTab] = useState<'mod' | 'modpack'>('mod');
+  const [packProgress, setPackProgress] = useState<{ stage: string; progress: number } | null>(null);
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const [totalHits, setTotalHits] = useState(0);
@@ -67,11 +70,32 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
   const [quickDoneKeys, setQuickDoneKeys] = useState<Record<string, boolean>>({});
   const [diskModNames, setDiskModNames] = useState<Set<string>>(new Set());
 
+  const effectiveKind: ContentKind = contentKind === 'mod' ? modsSubTab : contentKind;
+  const isModpackMode = effectiveKind === 'modpack';
+
   const targetInstance = instances.find((i) => i.id === selectedInstanceId) || instances[0] || null;
   const totalPages = Math.max(1, Math.ceil(totalHits / PAGE_SIZE));
 
-  const syncInstalledFromDisk = async (instId?: string, kind = contentKind) => {
-    if (!instId) {
+  useEffect(() => {
+    if (contentKind !== 'mod') {
+      setModsSubTab('mod');
+    }
+  }, [contentKind]);
+
+  useEffect(() => {
+    const unlisten = listen<{ stage: string; progress: number }>('mrpack-progress', (ev) => {
+      setPackProgress(ev.payload);
+      if (ev.payload.progress >= 100) {
+        setTimeout(() => setPackProgress(null), 1600);
+      }
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  const syncInstalledFromDisk = async (instId?: string, kind = effectiveKind) => {
+    if (!instId || kind === 'modpack') {
       setDiskModNames(new Set());
       setQuickDoneKeys({});
       return;
@@ -112,8 +136,8 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
   };
 
   useEffect(() => {
-    syncInstalledFromDisk(targetInstance?.id, contentKind);
-  }, [targetInstance?.id, contentKind]);
+    syncInstalledFromDisk(targetInstance?.id, effectiveKind);
+  }, [targetInstance?.id, effectiveKind]);
 
   const runSearch = async (targetPage = page) => {
     setLoading(true);
@@ -122,9 +146,9 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
       const data = await invoke<ModSearchPage>('search_mods', {
         source: sourceTab,
         query: query.trim(),
-        mcVersion: targetInstance ? targetInstance.mc_version : 'all',
-        loader: targetInstance ? targetInstance.loader : 'all',
-        projectType: contentKind,
+        mcVersion: isModpackMode ? 'all' : targetInstance ? targetInstance.mc_version : 'all',
+        loader: isModpackMode ? 'all' : targetInstance ? targetInstance.loader : 'all',
+        projectType: effectiveKind,
         page: targetPage,
         pageSize: PAGE_SIZE,
       });
@@ -143,7 +167,7 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
     setDetail(null);
     setPage(0);
     runSearch(0);
-  }, [sourceTab, selectedInstanceId, contentKind]);
+  }, [sourceTab, selectedInstanceId, effectiveKind]);
 
   const openModPage = async (item: ModItem) => {
     setDetailLoading(true);
@@ -204,11 +228,32 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
 
   const handleQuickInstall = async (e: React.MouseEvent, mod: ModItem) => {
     e.stopPropagation();
+    const key = `${mod.source}-${mod.id}`;
+    if (isModpackMode) {
+      setQuickBusyKey(key);
+      try {
+        const inst = await invoke<InstanceConfig>('install_catalog_modpack', {
+          source: mod.source,
+          modId: mod.id,
+          title: mod.title,
+          iconUrl: mod.icon_url,
+        });
+        setQuickDoneKeys((prev) => ({ ...prev, [key]: true }));
+        onModInstalled();
+        onNotify(`${t.mrpackImported}: ${inst.name}`, 'success');
+      } catch (err) {
+        setPackProgress(null);
+        onNotify(`${err}`, 'error');
+      } finally {
+        setQuickBusyKey(null);
+      }
+      return;
+    }
+
     if (!targetInstance) {
       onNotify(t.createInstanceFirst, 'error');
       return;
     }
-    const key = `${mod.source}-${mod.id}`;
     setQuickBusyKey(key);
     try {
       const fileName = await invoke<string>('quick_install_mod', {
@@ -217,7 +262,7 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
         modId: mod.id,
         mcVersion: targetInstance.mc_version,
         loader: targetInstance.loader,
-        projectType: contentKind,
+        projectType: effectiveKind,
         title: mod.title,
         author: mod.author,
         iconUrl: mod.icon_url,
@@ -807,48 +852,108 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <Package size={22} color="var(--accent)" />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <Package size={22} color="var(--accent-text)" />
           <div>
             <h1 style={{ fontSize: '20px', color: '#fff' }}>
-              {contentKind === 'resourcepack'
+              {effectiveKind === 'resourcepack'
                 ? t.resourcePacksTab
-                : contentKind === 'shader'
+                : effectiveKind === 'shader'
                   ? t.shadersTab
-                  : t.modsTitle}
+                  : effectiveKind === 'modpack'
+                    ? t.modpacksTab
+                    : t.modsTitle}
             </h1>
             <p style={{ fontSize: '15px', color: 'var(--text-secondary)' }}>
               {t.modsSubtitle} ({totalHits.toLocaleString()})
             </p>
           </div>
+
+          {contentKind === 'mod' && (
+            <div style={{ display: 'flex', border: '1px solid var(--border)', marginLeft: '10px' }}>
+              <button
+                onClick={() => setModsSubTab('mod')}
+                style={{
+                  padding: '6px 14px',
+                  border: 'none',
+                  backgroundColor: modsSubTab === 'mod' ? 'var(--accent)' : 'var(--bg-card)',
+                  color: modsSubTab === 'mod' ? 'var(--on-accent)' : 'var(--text-secondary)',
+                  fontSize: '13px',
+                  cursor: 'pointer',
+                }}
+              >
+                {t.modsTabLabel}
+              </button>
+              <button
+                onClick={() => setModsSubTab('modpack')}
+                style={{
+                  padding: '6px 14px',
+                  border: 'none',
+                  backgroundColor: modsSubTab === 'modpack' ? 'var(--accent)' : 'var(--bg-card)',
+                  color: modsSubTab === 'modpack' ? 'var(--on-accent)' : 'var(--text-secondary)',
+                  fontSize: '13px',
+                  cursor: 'pointer',
+                }}
+              >
+                {t.modpacksTab}
+              </button>
+            </div>
+          )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{t.instanceLabel}:</span>
-          <select
-            value={targetInstance?.id || ''}
-            onChange={(e) => onSelectInstanceId(e.target.value)}
-            style={{
-              backgroundColor: 'var(--bg-card)',
-              border: '1px solid var(--border-bright)',
-              padding: '6px 10px',
-              color: '#fff',
-              fontSize: '12.5px',
-              outline: 'none',
-            }}
-          >
-            {instances.length === 0 ? (
-              <option value="">{t.noInstancesOpt}</option>
-            ) : (
-              instances.map((inst) => (
-                <option key={inst.id} value={inst.id} style={{ background: '#161920' }}>
-                  {inst.name} ({inst.mc_version} • {inst.loader})
-                </option>
-              ))
-            )}
-          </select>
-        </div>
+        {!isModpackMode && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{t.instanceLabel}:</span>
+            <select
+              value={targetInstance?.id || ''}
+              onChange={(e) => onSelectInstanceId(e.target.value)}
+              style={{
+                backgroundColor: 'var(--bg-card)',
+                border: '1px solid var(--border-bright)',
+                padding: '6px 10px',
+                color: '#fff',
+                fontSize: '12.5px',
+                outline: 'none',
+              }}
+            >
+              {instances.length === 0 ? (
+                <option value="">{t.noInstancesOpt}</option>
+              ) : (
+                instances.map((inst) => (
+                  <option key={inst.id} value={inst.id} style={{ background: '#161920' }}>
+                    {inst.name} ({inst.mc_version} • {inst.loader})
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+        )}
       </div>
+
+      {packProgress && (
+        <div
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            border: '1px solid var(--accent)',
+            padding: '10px 14px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '5px' }}>
+            <span>{packProgress.stage}</span>
+            <span style={{ fontFamily: 'var(--font-mono)' }}>{packProgress.progress}%</span>
+          </div>
+          <div style={{ width: '100%', height: '6px', backgroundColor: '#0c0d10' }}>
+            <div
+              style={{
+                width: `${packProgress.progress}%`,
+                height: '100%',
+                backgroundColor: 'var(--accent)',
+                transition: 'width 0.15s linear',
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* 3 Source Tabs + Search */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
@@ -1047,7 +1152,7 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
                       </span>
 
                       <button
-                        disabled={isQuickBusy || !targetInstance}
+                        disabled={isQuickBusy || (!isModpackMode && !targetInstance)}
                         onClick={(e) => handleQuickInstall(e, mod)}
                         title={t.downloadBtn}
                         style={{

@@ -245,11 +245,327 @@ pub async fn import_mrpack(app: AppHandle, file_path: String) -> Result<Instance
         created_at: ts,
         last_played: None,
         mod_count: 0,
+        favorite: false,
+        folder: String::new(),
+        icon_url: None,
     };
 
     let json = serde_json::to_string_pretty(&inst).map_err(|e| e.to_string())?;
     fs::write(inst_dir.join("instance.json"), json).map_err(|e| e.to_string())?;
     emit_mrpack_progress(&app, "Import complete!", 100);
+    Ok(inst)
+}
+
+#[tauri::command]
+pub async fn install_catalog_modpack(
+    app: AppHandle,
+    source: String,
+    mod_id: String,
+    title: String,
+    icon_url: Option<String>,
+) -> Result<InstanceConfig, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("KarpiLauncher/1.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let tmp_dir = std::env::temp_dir().join("karpi_modpacks");
+    let _ = fs::create_dir_all(&tmp_dir);
+
+    if source == "modrinth" {
+        emit_mrpack_progress(&app, "Fetching Modrinth modpack version...", 5);
+        let ver_url = format!("https://api.modrinth.com/v2/project/{mod_id}/version");
+        let versions: Vec<serde_json::Value> = client
+            .get(&ver_url)
+            .send()
+            .await
+            .map_err(|e| format!("Modrinth version error: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Modrinth parse error: {e}"))?;
+
+        let ver = versions
+            .first()
+            .ok_or_else(|| "No versions found for this modpack".to_string())?;
+        let file = ver
+            .get("files")
+            .and_then(|f| f.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|x| x.get("primary").and_then(|p| p.as_bool()).unwrap_or(false))
+                    .or_else(|| arr.first())
+            })
+            .ok_or_else(|| "No .mrpack file attached to modpack".to_string())?;
+        let dl_url = file
+            .get("url")
+            .and_then(|u| u.as_str())
+            .ok_or_else(|| "Missing modpack download URL".to_string())?;
+
+        emit_mrpack_progress(&app, "Downloading .mrpack archive...", 12);
+        let bytes = client
+            .get(dl_url)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to download modpack: {e}"))?
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed to read modpack bytes: {e}"))?;
+
+        let tmp_file = tmp_dir.join(format!("{mod_id}.mrpack"));
+        fs::write(&tmp_file, &bytes).map_err(|e| e.to_string())?;
+
+        let mut inst = import_mrpack(app.clone(), tmp_file.to_string_lossy().to_string()).await?;
+        let _ = fs::remove_file(&tmp_file);
+
+        if icon_url.is_some() || !title.trim().is_empty() {
+            if !title.trim().is_empty() {
+                inst.name = title.trim().to_string();
+            }
+            inst.icon_url = icon_url;
+            let dir = instance_dir(&app, &inst.id);
+            if let Ok(json) = serde_json::to_string_pretty(&inst) {
+                let _ = fs::write(dir.join("instance.json"), json);
+            }
+        }
+        return Ok(inst);
+    }
+
+    // CurseForge Modpack (.zip with manifest.json)
+    const CF_KEY: &str = "$2a$10$h2nOKTk0K35AssvTiaLet.DkI/LToPFLkDNwLs86Re2W.7KGdnz7K";
+    emit_mrpack_progress(&app, "Fetching CurseForge modpack file...", 5);
+    let files_url = format!("https://api.curseforge.com/v1/mods/{mod_id}/files?pageSize=10");
+    let files_json: serde_json::Value = client
+        .get(&files_url)
+        .header("x-api-key", CF_KEY)
+        .send()
+        .await
+        .map_err(|e| format!("CurseForge API error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("CurseForge parse error: {e}"))?;
+
+    let dl_url = files_json
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|arr| arr.iter().find_map(|f| f.get("downloadUrl").and_then(|u| u.as_str())))
+        .ok_or_else(|| "CurseForge modpack has no direct download URL".to_string())?
+        .to_string();
+
+    emit_mrpack_progress(&app, "Downloading CurseForge modpack...", 12);
+    let bytes = client
+        .get(&dl_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download modpack: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read modpack bytes: {e}"))?;
+
+    let tmp_file = tmp_dir.join(format!("cf_{mod_id}.zip"));
+    fs::write(&tmp_file, &bytes).map_err(|e| e.to_string())?;
+
+    let tmp_clone = tmp_file.clone();
+    let (manifest_val, overrides_data): (serde_json::Value, Vec<(PathBuf, Vec<u8>)>) =
+        tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let file = File::open(&tmp_clone).map_err(|e| e.to_string())?;
+            let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+
+            let mut manifest_str = String::new();
+            archive
+                .by_name("manifest.json")
+                .map_err(|_| "manifest.json not found in CurseForge modpack".to_string())?
+                .read_to_string(&mut manifest_str)
+                .map_err(|e| e.to_string())?;
+            let manifest: serde_json::Value =
+                serde_json::from_str(&manifest_str).map_err(|e| e.to_string())?;
+
+            let overrides_prefix = format!(
+                "{}/",
+                manifest
+                    .get("overrides")
+                    .and_then(|o| o.as_str())
+                    .unwrap_or("overrides")
+                    .trim_matches('/')
+            );
+
+            let mut overrides = Vec::new();
+            for i in 0..archive.len() {
+                let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+                if entry.is_dir() {
+                    continue;
+                }
+                let name = entry.name().to_string();
+                if let Some(rel_str) = name.strip_prefix(&overrides_prefix) {
+                    if let Some(rel) = sanitize_rel_path(rel_str) {
+                        let mut buf = Vec::new();
+                        entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+                        overrides.push((rel, buf));
+                    }
+                }
+            }
+            Ok((manifest, overrides))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let _ = fs::remove_file(&tmp_file);
+
+    let mc_version = manifest_val
+        .get("minecraft")
+        .and_then(|m| m.get("version"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("1.21.1")
+        .to_string();
+
+    let mut loader = "vanilla".to_string();
+    let mut loader_version = String::new();
+    if let Some(loaders) = manifest_val
+        .get("minecraft")
+        .and_then(|m| m.get("modLoaders"))
+        .and_then(|l| l.as_array())
+    {
+        if let Some(id_str) = loaders
+            .iter()
+            .find(|l| l.get("primary").and_then(|p| p.as_bool()).unwrap_or(false))
+            .or_else(|| loaders.first())
+            .and_then(|l| l.get("id"))
+            .and_then(|i| i.as_str())
+        {
+            if let Some(v) = id_str.strip_prefix("neoforge-") {
+                loader = "neoforge".to_string();
+                loader_version = v.to_string();
+            } else if let Some(v) = id_str.strip_prefix("forge-") {
+                loader = "forge".to_string();
+                loader_version = v.to_string();
+            } else if let Some(v) = id_str.strip_prefix("fabric-") {
+                loader = "fabric".to_string();
+                loader_version = v.to_string();
+            } else if let Some(v) = id_str.strip_prefix("quilt-") {
+                loader = "quilt".to_string();
+                loader_version = v.to_string();
+            }
+        }
+    }
+
+    let pack_name = if !title.trim().is_empty() {
+        title.trim().to_string()
+    } else {
+        manifest_val
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("Modpack")
+            .to_string()
+    };
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let slug_raw: String = pack_name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let slug_final = slug_raw.trim_matches('-');
+    let id = format!("{}-{}", if slug_final.is_empty() { "pack" } else { slug_final }, ts);
+
+    let inst_dir = instance_dir(&app, &id);
+    fs::create_dir_all(inst_dir.join("mods")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(inst_dir.join("config")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(inst_dir.join("resourcepacks")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(inst_dir.join("shaderpacks")).map_err(|e| e.to_string())?;
+
+    emit_mrpack_progress(&app, "Extracting overrides...", 20);
+    for (rel, bytes) in overrides_data {
+        let dest = inst_dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&dest, bytes);
+    }
+
+    let file_ids: Vec<u64> = manifest_val
+        .get("files")
+        .and_then(|f| f.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.get("fileID").and_then(|v| v.as_u64()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if !file_ids.is_empty() {
+        emit_mrpack_progress(&app, "Resolving CurseForge mod files...", 25);
+        let batch_res: serde_json::Value = client
+            .post("https://api.curseforge.com/v1/mods/files")
+            .header("x-api-key", CF_KEY)
+            .json(&serde_json::json!({ "fileIds": file_ids }))
+            .send()
+            .await
+            .map_err(|e| format!("CurseForge batch error: {e}"))?
+            .json()
+            .await
+            .unwrap_or_default();
+
+        let downloads: Vec<(String, PathBuf)> = batch_res
+            .get("data")
+            .and_then(|d| d.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|f| {
+                        let url = f.get("downloadUrl").and_then(|u| u.as_str())?;
+                        let fname = f.get("fileName").and_then(|n| n.as_str())?;
+                        Some((url.to_string(), inst_dir.join("mods").join(fname)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let total = downloads.len();
+        if total > 0 {
+            let sem = Arc::new(Semaphore::new(10));
+            let mut set = tokio::task::JoinSet::new();
+            for (url, dest) in downloads {
+                let c = client.clone();
+                let s = sem.clone();
+                set.spawn(async move {
+                    let _permit = s.acquire().await.ok();
+                    if let Ok(resp) = c.get(&url).send().await {
+                        if let Ok(b) = resp.bytes().await {
+                            let _ = fs::write(&dest, &b);
+                        }
+                    }
+                });
+            }
+            let mut done = 0usize;
+            while set.join_next().await.is_some() {
+                done += 1;
+                let pct = 28 + ((done * 68) / total) as u32;
+                emit_mrpack_progress(&app, &format!("Downloading mods ({done}/{total})..."), pct);
+            }
+        }
+    }
+
+    let cfg = load_config(&app);
+    let inst = InstanceConfig {
+        id: id.clone(),
+        name: pack_name,
+        mc_version,
+        loader,
+        loader_version,
+        ram_gb: cfg.default_ram_gb,
+        jvm_args: "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200".to_string(),
+        created_at: ts,
+        last_played: None,
+        mod_count: 0,
+        favorite: false,
+        folder: String::new(),
+        icon_url,
+    };
+
+    let json = serde_json::to_string_pretty(&inst).map_err(|e| e.to_string())?;
+    fs::write(inst_dir.join("instance.json"), json).map_err(|e| e.to_string())?;
+    emit_mrpack_progress(&app, "Modpack installed!", 100);
     Ok(inst)
 }
 

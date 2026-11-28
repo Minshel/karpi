@@ -11,7 +11,7 @@ export type ModSourceTab = 'modrinth' | 'curseforge' | 'combined';
 
 export type LanguageCode = 'en' | 'ru' | 'fr' | 'de' | 'es';
 
-export type ContentKind = 'mod' | 'resourcepack' | 'shader';
+export type ContentKind = 'mod' | 'modpack' | 'resourcepack' | 'shader';
 
 export interface MinecraftCape {
   id: string;
@@ -56,6 +56,15 @@ export interface InstanceConfig {
   created_at: number;
   last_played: number | null;
   mod_count: number;
+  favorite?: boolean;
+  folder?: string;
+  icon_url?: string | null;
+}
+
+export interface InstanceFolder {
+  id: string;
+  name: string;
+  parent_id?: string | null;
 }
 
 export interface McVersionEntry {

@@ -1,16 +1,22 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   ArrowLeft,
   ArrowUpDown,
+  Bookmark,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Compass,
   Copy,
   Download,
   FolderKanban,
   FolderOpen,
+  FolderPlus,
   Gamepad2,
+  GripVertical,
   Image,
   Package,
   Play,
@@ -27,6 +33,7 @@ import {
 import type {
   InstalledModFile,
   InstanceConfig,
+  InstanceFolder,
   LaunchProgressEvent,
   McVersionEntry,
 } from '../types';
@@ -70,6 +77,44 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
 
   const [showCreate, setShowCreate] = useState(false);
 
+  // Instances library filter & folders state
+  const [librarySearch, setLibrarySearch] = useState('');
+  const [librarySort, setLibrarySort] = useState<'recent' | 'name' | 'mods'>('recent');
+  const [favOpen, setFavOpen] = useState(true);
+  const [folders, setFolders] = useState<InstanceFolder[]>([]);
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [showNewFolderModal, setShowNewFolderModal] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
+  const [justDroppedId, setJustDroppedId] = useState<string | null>(null);
+  const [draggingItem, setDraggingItem] = useState<{
+    kind: 'instance' | 'folder';
+    id: string;
+    label: string;
+    instance?: InstanceConfig;
+    x: number;
+    y: number;
+    tilt: number;
+  } | null>(null);
+  const dragPendingRef = useRef<{
+    kind: 'instance' | 'folder';
+    id: string;
+    label: string;
+    instance?: InstanceConfig;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  const draggingItemRef = useRef<{
+    kind: 'instance' | 'folder';
+    id: string;
+    label: string;
+    instance?: InstanceConfig;
+    x: number;
+    y: number;
+    tilt: number;
+  } | null>(null);
+  const justDraggedRef = useRef(false);
+
   // Create form state
   const [mcVersions, setMcVersions] = useState<McVersionEntry[]>([]);
   const [includeSnapshots, setIncludeSnapshots] = useState(false);
@@ -91,7 +136,15 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   );
   const [exporting, setExporting] = useState(false);
 
+  const refreshFolders = async () => {
+    try {
+      const list = await invoke<InstanceFolder[]>('list_instance_folders');
+      setFolders(list);
+    } catch {}
+  };
+
   useEffect(() => {
+    refreshFolders();
     const unlistenPromise = listen<{ stage: string; progress: number }>(
       'mrpack-progress',
       (event) => {
@@ -233,6 +286,128 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
     );
   }, [allContent, contentFilter, contentSearch, sortAsc]);
 
+  const filteredInstances = useMemo(() => {
+    const q = librarySearch.trim().toLowerCase();
+    const list = instances.filter((inst) => {
+      if (!q) return true;
+      return (
+        inst.name.toLowerCase().includes(q) ||
+        inst.mc_version.toLowerCase().includes(q) ||
+        inst.loader.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (librarySort === 'name') return a.name.localeCompare(b.name);
+      if (librarySort === 'mods') return b.mod_count - a.mod_count;
+      return (b.last_played ?? b.created_at) - (a.last_played ?? a.created_at);
+    });
+  }, [instances, librarySearch, librarySort]);
+
+  const favoriteInstances = useMemo(
+    () => filteredInstances.filter((i) => !!i.favorite),
+    [filteredInstances]
+  );
+
+  useEffect(() => {
+    const findDropTarget = (x: number, y: number, draggingId: string): string | null => {
+      const els = document.elementsFromPoint(x, y);
+      for (const el of els) {
+        const target = (el as HTMLElement).getAttribute?.('data-drop-folder');
+        if (target && target !== draggingId) {
+          return target;
+        }
+      }
+      return null;
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const pending = dragPendingRef.current;
+      if (pending) {
+        const dist = Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY);
+        if (dist >= 6) {
+          const dx = e.clientX - pending.startX;
+          const tilt = Math.max(-14, Math.min(14, dx * 0.6));
+          const active = {
+            kind: pending.kind,
+            id: pending.id,
+            label: pending.label,
+            instance: pending.instance,
+            x: e.clientX,
+            y: e.clientY,
+            tilt,
+          };
+          dragPendingRef.current = null;
+          draggingItemRef.current = active;
+          justDraggedRef.current = true;
+          setDraggingItem(active);
+          setDragOverTarget(findDropTarget(e.clientX, e.clientY, active.id));
+        }
+        return;
+      }
+
+      const active = draggingItemRef.current;
+      if (active) {
+        const dx = e.clientX - active.x;
+        const targetTilt = Math.max(-15, Math.min(15, dx * 0.85));
+        const smoothedTilt = active.tilt * 0.55 + targetTilt * 0.45;
+        const updated = { ...active, x: e.clientX, y: e.clientY, tilt: smoothedTilt };
+        draggingItemRef.current = updated;
+        setDraggingItem(updated);
+        setDragOverTarget(findDropTarget(e.clientX, e.clientY, active.id));
+      }
+    };
+
+    const onPointerUp = async (e: PointerEvent) => {
+      dragPendingRef.current = null;
+      const active = draggingItemRef.current;
+      if (!active) return;
+
+      draggingItemRef.current = null;
+      setDraggingItem(null);
+
+      const targetAttr = findDropTarget(e.clientX, e.clientY, active.id);
+      setDragOverTarget(null);
+
+      setTimeout(() => {
+        justDraggedRef.current = false;
+      }, 40);
+
+      if (!targetAttr) return;
+      const targetFolderId = targetAttr === '__root__' ? null : targetAttr;
+
+      try {
+        if (active.kind === 'instance') {
+          await invoke('set_instance_folder', {
+            id: active.id,
+            folder: targetFolderId ?? '',
+          });
+          await onRefreshInstances();
+          setJustDroppedId(active.id);
+          setTimeout(() => setJustDroppedId((cur) => (cur === active.id ? null : cur)), 360);
+        } else if (active.kind === 'folder' && targetFolderId !== active.id) {
+          const updated = await invoke<InstanceFolder[]>('move_instance_folder', {
+            id: active.id,
+            parentId: targetFolderId,
+          });
+          setFolders(updated);
+          setJustDroppedId(active.id);
+          setTimeout(() => setJustDroppedId((cur) => (cur === active.id ? null : cur)), 360);
+        }
+      } catch (err) {
+        onNotify(`${err}`, 'error');
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, []);
+
   /* ---------- INSTANCE DETAIL MENU (MODRINTH-STYLE) ---------- */
   if (selectedInstance) {
     const isLaunching = launchProgress && launchProgress.instance_id === selectedInstance.id;
@@ -244,7 +419,7 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
       : t.neverPlayed;
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      <div className="karpi-page-enter" key={selectedInstance.id} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
         {/* Header Bar */}
         <div
           style={{
@@ -984,19 +1159,343 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
     );
   }
 
-  /* ---------- INSTANCES GRID ---------- */
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <FolderKanban size={22} color="var(--accent)" />
-          <div>
-            <h1 style={{ fontSize: '20px', color: '#fff' }}>{t.instancesTitle}</h1>
-            <p style={{ fontSize: '15px', color: 'var(--text-secondary)' }}>{t.instancesSubtitle}</p>
-          </div>
+  /* ---------- INSTANCES GRID (POSTER CARDS + CUSTOM FOLDERS + DND) ---------- */
+  const handleToggleFavorite = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    try {
+      await invoke('toggle_instance_favorite', { id });
+      await onRefreshInstances();
+    } catch (err) {
+      onNotify(`${err}`, 'error');
+    }
+  };
+
+  const handleCreateFolder = async () => {
+    const clean = newFolderName.trim();
+    if (!clean) return;
+    try {
+      const updated = await invoke<InstanceFolder[]>('create_instance_folder', {
+        name: clean,
+        parentId: null,
+      });
+      setFolders(updated);
+      setNewFolderName('');
+      setShowNewFolderModal(false);
+    } catch (err) {
+      onNotify(`${err}`, 'error');
+    }
+  };
+
+  const handleDeleteFolder = async (e: React.MouseEvent, folderId: string) => {
+    e.stopPropagation();
+    try {
+      const updated = await invoke<InstanceFolder[]>('delete_instance_folder', { id: folderId });
+      setFolders(updated);
+      await onRefreshInstances();
+    } catch (err) {
+      onNotify(`${err}`, 'error');
+    }
+  };
+
+  const startPointerDrag = (
+    e: React.PointerEvent,
+    kind: 'instance' | 'folder',
+    id: string,
+    label: string,
+    instance?: InstanceConfig
+  ) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement)?.closest('button')) return;
+    e.stopPropagation();
+    dragPendingRef.current = {
+      kind,
+      id,
+      label,
+      instance,
+      startX: e.clientX,
+      startY: e.clientY,
+    };
+  };
+
+  const renderInstanceCard = (inst: InstanceConfig) => {
+    const isRunningThis = runningInstanceId === inst.id;
+    const isAnyRunning = runningInstanceId !== null;
+    const isBeingDragged = draggingItem?.kind === 'instance' && draggingItem.id === inst.id;
+    const isJustDropped = justDroppedId === inst.id;
+    return (
+      <div
+        key={inst.id}
+        className={`karpi-card${isJustDropped ? ' karpi-drop-land' : ''}`}
+        onPointerDown={(e) => startPointerDrag(e, 'instance', inst.id, inst.name, inst)}
+        onClick={() => {
+          if (justDraggedRef.current) return;
+          openInstanceMenu(inst);
+        }}
+        style={{
+          width: '172px',
+          backgroundColor: 'var(--bg-card)',
+          border: isRunningThis ? '1px solid #22c55e' : '1px solid var(--border)',
+          cursor: draggingItem ? 'grabbing' : 'pointer',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          opacity: isBeingDragged ? 0.25 : 1,
+          transform: isBeingDragged ? 'scale(0.95)' : undefined,
+          transition: 'opacity 0.14s ease, transform 0.14s ease, border-color 0.14s ease',
+          touchAction: 'none',
+        }}
+        onMouseEnter={(e) => {
+          if (!isRunningThis) e.currentTarget.style.borderColor = 'var(--accent)';
+        }}
+        onMouseLeave={(e) => {
+          if (!isRunningThis) e.currentTarget.style.borderColor = 'var(--border)';
+        }}
+      >
+        {/* Square Cover Area */}
+        <div
+          style={{
+            position: 'relative',
+            width: '172px',
+            height: '154px',
+            backgroundColor: '#10131a',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            overflow: 'hidden',
+          }}
+        >
+          {inst.icon_url ? (
+            <img
+              src={inst.icon_url}
+              alt={inst.name}
+              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+            />
+          ) : (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '12px',
+              }}
+            >
+              <Gamepad2 size={36} color="var(--accent-text)" />
+              <span
+                style={{
+                  fontSize: '11px',
+                  fontFamily: 'var(--font-mono)',
+                  color: 'var(--text-secondary)',
+                  textTransform: 'uppercase',
+                  padding: '2px 6px',
+                  border: '1px solid var(--border-bright)',
+                  backgroundColor: 'var(--bg-hover)',
+                }}
+              >
+                {inst.loader}
+              </span>
+            </div>
+          )}
+
+          {/* Top-right Favorite Bookmark */}
+          <button
+            onClick={(e) => handleToggleFavorite(e, inst.id)}
+            title={t.favoritesSection}
+            style={{
+              position: 'absolute',
+              top: '7px',
+              right: '7px',
+              width: '28px',
+              height: '28px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              border: inst.favorite ? '1px solid var(--accent)' : '1px solid var(--border-bright)',
+              backgroundColor: inst.favorite ? 'var(--accent)' : 'rgba(12,13,16,0.82)',
+              color: inst.favorite ? 'var(--on-accent)' : 'var(--text-secondary)',
+              cursor: 'pointer',
+            }}
+          >
+            <Bookmark size={14} fill={inst.favorite ? 'currentColor' : 'none'} />
+          </button>
+
+          {/* Bottom-left Play / Running Badge */}
+          <button
+            disabled={isAnyRunning}
+            onClick={(e) => {
+              e.stopPropagation();
+              onLaunchInstance(inst.id);
+            }}
+            style={{
+              position: 'absolute',
+              bottom: '7px',
+              left: '7px',
+              padding: '4px 10px',
+              border: 'none',
+              backgroundColor: isRunningThis
+                ? '#16a34a'
+                : isAnyRunning
+                  ? 'rgba(55,65,81,0.88)'
+                  : 'rgba(22,163,74,0.92)',
+              color: '#fff',
+              fontSize: '11px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              cursor: isAnyRunning ? 'not-allowed' : 'pointer',
+            }}
+          >
+            <Play size={10} fill="#fff" />
+            {isRunningThis ? t.runningLabel : t.play}
+          </button>
         </div>
 
-        <div style={{ display: 'flex', gap: '8px' }}>
+        {/* Title & Version Footer */}
+        <div style={{ padding: '10px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          <div
+            style={{
+              fontSize: '13.5px',
+              color: '#fff',
+              lineHeight: 1.25,
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+              minHeight: '34px',
+            }}
+          >
+            {inst.name}
+          </div>
+          <div
+            style={{
+              fontSize: '11px',
+              fontFamily: 'var(--font-mono)',
+              color: 'var(--text-muted)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              gap: '4px',
+            }}
+          >
+            <span>{inst.mc_version}</span>
+            <span>{inst.mod_count} mods</span>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const folderIds = new Set(folders.map((f) => f.id));
+  const rootFolders = folders.filter((f) => !f.parent_id || !folderIds.has(f.parent_id));
+  const rootInstances = filteredInstances.filter((i) => !i.folder || !folderIds.has(i.folder));
+
+  const renderFolderBranch = (folder: InstanceFolder, depth = 0): React.ReactNode => {
+    const isOpen = !collapsedFolders[folder.id];
+    const isDropTarget = dragOverTarget === folder.id;
+    const childFolders = folders.filter((f) => f.parent_id === folder.id);
+    const childInstances = filteredInstances.filter((i) => i.folder === folder.id);
+
+    return (
+      <div
+        key={folder.id}
+        data-drop-folder={folder.id}
+        style={{
+          marginLeft: depth > 0 ? '18px' : '0px',
+          padding: '10px 12px',
+          backgroundColor: isDropTarget ? 'var(--accent-dim)' : 'rgba(22, 25, 32, 0.55)',
+          border: isDropTarget ? '1px solid var(--accent)' : '1px solid var(--border)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '10px',
+          transition: 'background-color 0.14s ease, border-color 0.14s ease',
+        }}
+      >
+        <div
+          onPointerDown={(e) => startPointerDrag(e, 'folder', folder.id, folder.name)}
+          onClick={() => {
+            if (justDraggedRef.current) return;
+            setCollapsedFolders((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }));
+          }}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            cursor: draggingItem ? 'grabbing' : 'grab',
+            gap: '8px',
+            touchAction: 'none',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#fff', fontSize: '14px' }}>
+            <GripVertical size={13} color="var(--text-muted)" />
+            {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            <FolderOpen size={15} color="var(--accent-text)" />
+            <span>{folder.name}</span>
+            <span
+              style={{
+                fontSize: '11px',
+                fontFamily: 'var(--font-mono)',
+                padding: '1px 6px',
+                backgroundColor: 'var(--bg-card)',
+                border: '1px solid var(--border-bright)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              {childInstances.length}
+            </span>
+          </div>
+
+          <button
+            onClick={(e) => handleDeleteFolder(e, folder.id)}
+            title={t.deleteBtn}
+            style={{
+              padding: '3px 6px',
+              border: '1px solid var(--border)',
+              backgroundColor: 'transparent',
+              color: 'var(--text-muted)',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+            }}
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+
+        {isOpen && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {childFolders.map((cf) => renderFolderBranch(cf, depth + 1))}
+            {childInstances.length > 0 ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+                {childInstances.map(renderInstanceCard)}
+              </div>
+            ) : (
+              childFolders.length === 0 && (
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '6px 4px' }}>
+                  {t.emptyFolderDropHint}
+                </div>
+              )
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="karpi-page-enter" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      {/* Top Header */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '12px' }}>
+          <h1 style={{ fontSize: '22px', color: '#fff', display: 'flex', alignItems: 'center', gap: '9px' }}>
+            <FolderKanban size={22} color="var(--accent-text)" />
+            {t.instancesTitle}
+          </h1>
+          <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+            {instances.length}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button
             disabled={!!mrpackProgress}
             onClick={handleImportMrpack}
@@ -1015,6 +1514,22 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
           </button>
 
           <button
+            onClick={() => setShowNewFolderModal(true)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '9px 14px',
+              border: '1px solid var(--border-bright)',
+              backgroundColor: 'var(--bg-card)',
+              color: '#fff',
+              cursor: 'pointer',
+            }}
+          >
+            <FolderPlus size={14} /> {t.newFolderBtn}
+          </button>
+
+          <button
             onClick={() => setShowCreate(true)}
             style={{
               display: 'flex',
@@ -1030,6 +1545,49 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
             <Plus size={14} /> {t.createInstance}
           </button>
         </div>
+      </div>
+
+      {/* Search & Sort Toolbar */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: '340px' }}>
+          <Search
+            size={14}
+            color="var(--text-muted)"
+            style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }}
+          />
+          <input
+            value={librarySearch}
+            onChange={(e) => setLibrarySearch(e.target.value)}
+            placeholder={t.searchInstancesPlaceholder}
+            style={{
+              width: '100%',
+              backgroundColor: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              padding: '8px 10px 8px 32px',
+              color: '#fff',
+              fontSize: '13px',
+              outline: 'none',
+            }}
+          />
+        </div>
+
+        <select
+          value={librarySort}
+          onChange={(e) => setLibrarySort(e.target.value as 'recent' | 'name' | 'mods')}
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            padding: '8px 12px',
+            color: '#fff',
+            fontSize: '13px',
+            outline: 'none',
+            cursor: 'pointer',
+          }}
+        >
+          <option value="recent">{t.sortRecent}</option>
+          <option value="name">{t.sortNameAsc}</option>
+          <option value="mods">{t.sortMostMods}</option>
+        </select>
       </div>
 
       {mrpackProgress && (
@@ -1070,84 +1628,237 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
           {t.noInstancesEmpty}
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '12px' }}>
-          {instances.map((inst) => (
-            <div
-              key={inst.id}
-              onClick={() => openInstanceMenu(inst)}
-              style={{
-                backgroundColor: 'var(--bg-card)',
-                border: '1px solid var(--border)',
-                padding: '14px',
-                cursor: 'pointer',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.borderColor = 'var(--accent)')}
-              onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'var(--border)')}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          {/* Favorites Section */}
+          {favoriteInstances.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <button
+                onClick={() => setFavOpen((v) => !v)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  background: 'transparent',
+                  border: 'none',
+                  padding: '2px 0',
+                  color: '#fff',
+                  fontSize: '14px',
+                  cursor: 'pointer',
+                  alignSelf: 'flex-start',
+                }}
+              >
+                {favOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                <Bookmark size={14} color="var(--accent-text)" fill="var(--accent-text)" />
+                <span>{t.favoritesSection}</span>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontFamily: 'var(--font-mono)',
+                    padding: '1px 6px',
+                    backgroundColor: 'var(--accent)',
+                    color: 'var(--on-accent)',
+                  }}
+                >
+                  {favoriteInstances.length}
+                </span>
+              </button>
+              {favOpen && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+                  {favoriteInstances.map(renderInstanceCard)}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Custom Folders (Drag & Drop) */}
+          {rootFolders.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {rootFolders.map((f) => renderFolderBranch(f, 0))}
+            </div>
+          )}
+
+          {/* Root Instances Grid (dropzone to move out of folders) */}
+          <div
+            data-drop-folder="__root__"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '12px',
+              minHeight: rootFolders.length > 0 ? '70px' : undefined,
+              padding: dragOverTarget === '__root__' ? '8px' : '0px',
+              border: dragOverTarget === '__root__' ? '1px dashed var(--accent)' : '1px solid transparent',
+              transition: 'border-color 0.14s ease, padding 0.14s ease',
+            }}
+          >
+            {rootInstances.map(renderInstanceCard)}
+          </div>
+        </div>
+      )}
+
+      {/* Floating Physical Drag Card (Portaled to body for exact cursor coordinates) */}
+      {draggingItem &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              left: draggingItem.kind === 'instance' ? draggingItem.x - 86 : draggingItem.x + 8,
+              top: draggingItem.kind === 'instance' ? draggingItem.y - 20 : draggingItem.y + 8,
+              pointerEvents: 'none',
+              zIndex: 9999,
+              transform: `rotate(${draggingItem.tilt.toFixed(2)}deg)`,
+              transformOrigin: 'top center',
+              transition: 'transform 0.06s linear',
+            }}
+          >
+            {draggingItem.kind === 'instance' && draggingItem.instance ? (
+              <div
+                className="karpi-drag-wobble"
+                style={{
+                  width: '172px',
+                  backgroundColor: 'var(--bg-card)',
+                  border: '1px solid var(--accent)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                  boxShadow: '0 18px 38px rgba(0,0,0,0.68)',
+                }}
+              >
                 <div
                   style={{
-                    width: '44px',
-                    height: '44px',
-                    backgroundColor: 'var(--bg-hover)',
-                    border: '1px solid var(--border)',
+                    width: '172px',
+                    height: '132px',
+                    backgroundColor: '#10131a',
+                    borderBottom: '1px solid var(--border)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    flexShrink: 0,
+                    overflow: 'hidden',
                   }}
                 >
-                  <FolderOpen size={20} color="var(--accent)" />
+                  {draggingItem.instance.icon_url ? (
+                    <img
+                      src={draggingItem.instance.icon_url}
+                      alt={draggingItem.instance.name}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+                      <Gamepad2 size={34} color="var(--accent-text)" />
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          fontFamily: 'var(--font-mono)',
+                          color: 'var(--text-secondary)',
+                          textTransform: 'uppercase',
+                          padding: '2px 6px',
+                          border: '1px solid var(--border-bright)',
+                          backgroundColor: 'var(--bg-hover)',
+                        }}
+                      >
+                        {draggingItem.instance.loader}
+                      </span>
+                    </div>
+                  )}
                 </div>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div
-                    style={{
-                      fontSize: '15px',
-                      color: '#fff',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {inst.name}
+                <div style={{ padding: '9px 10px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                  <div style={{ fontSize: '13px', color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {draggingItem.instance.name}
                   </div>
-                  <div style={{ fontSize: '11.5px', fontFamily: 'var(--font-mono)', color: 'var(--accent-text)' }}>
-                    {inst.mc_version} • {inst.loader} {inst.loader_version}
+                  <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+                    {draggingItem.instance.mc_version}
                   </div>
                 </div>
               </div>
+            ) : (
+              <div
+                className="karpi-drag-wobble"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  border: '1px solid var(--accent)',
+                  padding: '8px 14px',
+                  color: '#fff',
+                  fontSize: '13.5px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  boxShadow: '0 14px 30px rgba(0,0,0,0.6)',
+                }}
+              >
+                <FolderOpen size={15} color="var(--accent-text)" />
+                <span>{draggingItem.label}</span>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '15px', color: 'var(--text-muted)' }}>
-                <span>
-                  {t.modsCountLabel}: {inst.mod_count} • {inst.ram_gb} {t.ramUnit} {t.ramLabel}
-                </span>
-                <button
-                  disabled={runningInstanceId !== null}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onLaunchInstance(inst.id);
-                  }}
-                  style={{
-                    padding: '5px 12px',
-                    border: 'none',
-                    backgroundColor: runningInstanceId !== null ? '#374151' : '#16a34a',
-                    color: '#fff',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    cursor: runningInstanceId !== null ? 'not-allowed' : 'pointer',
-                    opacity: runningInstanceId !== null && runningInstanceId !== inst.id ? 0.6 : 1,
-                  }}
-                >
-                  <Play size={12} fill="#fff" />{' '}
-                  {runningInstanceId === inst.id ? t.runningLabel : t.play}
-                </button>
-              </div>
+      {/* New Folder Modal */}
+      {showNewFolderModal && (
+        <div
+          onClick={() => setShowNewFolderModal(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.75)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 95,
+          }}
+        >
+          <div
+            className="karpi-modal-enter"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '380px',
+              backgroundColor: 'var(--bg-surface)',
+              border: '1px solid var(--border-bright)',
+              padding: '20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h2 style={{ fontSize: '16px', color: '#fff' }}>{t.newFolderBtn}</h2>
+              <button
+                onClick={() => setShowNewFolderModal(false)}
+                style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
+              >
+                <X size={16} />
+              </button>
             </div>
-          ))}
+            <input
+              autoFocus
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleCreateFolder();
+              }}
+              placeholder={t.folderNamePlaceholder}
+              style={{
+                backgroundColor: '#0c0d10',
+                border: '1px solid var(--border)',
+                padding: '9px 12px',
+                color: '#fff',
+                fontSize: '13.5px',
+                outline: 'none',
+              }}
+            />
+            <button
+              onClick={handleCreateFolder}
+              style={{
+                padding: '9px 14px',
+                border: 'none',
+                backgroundColor: 'var(--accent)',
+                color: 'var(--on-accent)',
+                fontSize: '13.5px',
+                cursor: 'pointer',
+              }}
+            >
+              {t.createFolderConfirmBtn}
+            </button>
+          </div>
         </div>
       )}
 

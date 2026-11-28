@@ -212,7 +212,7 @@ export function App() {
               }}
             />
           )}
-          <div style={{ position: 'relative', zIndex: 1 }}>
+          <div key={activeTab} className="karpi-page-enter" style={{ position: 'relative', zIndex: 1 }}>
           {activeTab === 'home' && (
             <HomeView
               account={config?.account ?? null}
@@ -297,6 +297,7 @@ export function App() {
         {toasts.map((toast) => (
           <div
             key={toast.id}
+            className="karpi-toast-enter"
             style={{
               backgroundColor: 'var(--bg-surface)',
               border: `1px solid ${

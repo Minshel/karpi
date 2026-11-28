@@ -241,6 +241,7 @@ fn cf_class_id(project_type: &str) -> u32 {
     match project_type {
         "resourcepack" => 12,
         "shader" => 6552,
+        "modpack" => 4471,
         _ => 6,
     }
 }
@@ -265,6 +266,7 @@ async fn search_modrinth_internal(
     let mr_type = match project_type {
         "resourcepack" => "resourcepack",
         "shader" => "shader",
+        "modpack" => "modpack",
         _ => "mod",
     };
     let mut facets: Vec<Vec<String>> = vec![vec![format!("project_type:{mr_type}")]];

@@ -18,6 +18,12 @@ pub struct InstanceConfig {
     pub created_at: u64,
     pub last_played: Option<u64>,
     pub mod_count: usize,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,6 +298,9 @@ pub async fn create_instance(
         created_at: ts,
         last_played: None,
         mod_count: 0,
+        favorite: false,
+        folder: String::new(),
+        icon_url: None,
     };
 
     let json = serde_json::to_string_pretty(&inst).map_err(|e| e.to_string())?;
@@ -318,6 +327,175 @@ pub fn update_instance(
     let json = serde_json::to_string_pretty(&inst).map_err(|e| e.to_string())?;
     fs::write(&meta_path, json).map_err(|e| e.to_string())?;
     Ok(inst)
+}
+
+#[tauri::command]
+pub fn toggle_instance_favorite(app: AppHandle, id: String) -> Result<InstanceConfig, String> {
+    let dir = instance_dir(&app, &id);
+    let meta_path = dir.join("instance.json");
+    let raw = fs::read_to_string(&meta_path).map_err(|e| format!("Instance not found: {e}"))?;
+    let mut inst: InstanceConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    inst.favorite = !inst.favorite;
+    inst.mod_count = count_mods(&dir);
+    let json = serde_json::to_string_pretty(&inst).map_err(|e| e.to_string())?;
+    fs::write(&meta_path, json).map_err(|e| e.to_string())?;
+    Ok(inst)
+}
+
+#[tauri::command]
+pub fn set_instance_folder(
+    app: AppHandle,
+    id: String,
+    folder: String,
+) -> Result<InstanceConfig, String> {
+    let dir = instance_dir(&app, &id);
+    let meta_path = dir.join("instance.json");
+    let raw = fs::read_to_string(&meta_path).map_err(|e| format!("Instance not found: {e}"))?;
+    let mut inst: InstanceConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    inst.folder = folder.trim().to_string();
+    inst.mod_count = count_mods(&dir);
+    let json = serde_json::to_string_pretty(&inst).map_err(|e| e.to_string())?;
+    fs::write(&meta_path, json).map_err(|e| e.to_string())?;
+    Ok(inst)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceFolder {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+}
+
+fn folders_file_path(app: &AppHandle) -> PathBuf {
+    instances_root(app).join("folders.json")
+}
+
+fn read_folders(app: &AppHandle) -> Vec<InstanceFolder> {
+    let path = folders_file_path(app);
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(list) = serde_json::from_str::<Vec<InstanceFolder>>(&raw) {
+            return list;
+        }
+    }
+    Vec::new()
+}
+
+fn write_folders(app: &AppHandle, folders: &[InstanceFolder]) -> Result<(), String> {
+    let root = instances_root(app);
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(folders).map_err(|e| e.to_string())?;
+    fs::write(folders_file_path(app), json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_instance_folders(app: AppHandle) -> Vec<InstanceFolder> {
+    read_folders(&app)
+}
+
+#[tauri::command]
+pub fn create_instance_folder(
+    app: AppHandle,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<Vec<InstanceFolder>, String> {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return Err("Enter a folder name".to_string());
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let id = format!("folder-{ts}");
+    let mut folders = read_folders(&app);
+    folders.push(InstanceFolder {
+        id,
+        name: clean.to_string(),
+        parent_id: parent_id.filter(|p| !p.trim().is_empty()),
+    });
+    write_folders(&app, &folders)?;
+    Ok(folders)
+}
+
+fn is_descendant_folder(
+    folders: &[InstanceFolder],
+    candidate_parent: &str,
+    folder_id: &str,
+) -> bool {
+    let mut current = Some(candidate_parent.to_string());
+    let mut guard = 0;
+    while let Some(cid) = current {
+        if cid == folder_id {
+            return true;
+        }
+        guard += 1;
+        if guard > 64 {
+            break;
+        }
+        current = folders
+            .iter()
+            .find(|f| f.id == cid)
+            .and_then(|f| f.parent_id.clone());
+    }
+    false
+}
+
+#[tauri::command]
+pub fn move_instance_folder(
+    app: AppHandle,
+    id: String,
+    parent_id: Option<String>,
+) -> Result<Vec<InstanceFolder>, String> {
+    let target_parent = parent_id.filter(|p| !p.trim().is_empty());
+    let mut folders = read_folders(&app);
+    if let Some(ref pid) = target_parent {
+        if pid == &id || is_descendant_folder(&folders, pid, &id) {
+            return Err("Cannot move a folder into itself or its subfolder".to_string());
+        }
+    }
+    if let Some(f) = folders.iter_mut().find(|f| f.id == id) {
+        f.parent_id = target_parent;
+    }
+    write_folders(&app, &folders)?;
+    Ok(folders)
+}
+
+#[tauri::command]
+pub fn delete_instance_folder(app: AppHandle, id: String) -> Result<Vec<InstanceFolder>, String> {
+    let mut folders = read_folders(&app);
+    let parent_of_deleted = folders
+        .iter()
+        .find(|f| f.id == id)
+        .and_then(|f| f.parent_id.clone());
+
+    for f in &mut folders {
+        if f.parent_id.as_deref() == Some(id.as_str()) {
+            f.parent_id = parent_of_deleted.clone();
+        }
+    }
+    folders.retain(|f| f.id != id);
+    write_folders(&app, &folders)?;
+
+    // Move instances from deleted folder up to parent (or root)
+    let root = instances_root(&app);
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let meta_path = entry.path().join("instance.json");
+            if let Ok(raw) = fs::read_to_string(&meta_path) {
+                if let Ok(mut inst) = serde_json::from_str::<InstanceConfig>(&raw) {
+                    if inst.folder == id {
+                        inst.folder = parent_of_deleted.clone().unwrap_or_default();
+                        if let Ok(json) = serde_json::to_string_pretty(&inst) {
+                            let _ = fs::write(&meta_path, json);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(folders)
 }
 
 #[tauri::command]

@@ -44,6 +44,10 @@ fn default_bg_opacity() -> u32 {
     20
 }
 
+fn default_font_family() -> String {
+    "minecraft-five".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LauncherConfig {
     pub instances_dir: String,
@@ -59,6 +63,8 @@ pub struct LauncherConfig {
     pub background_image: String,
     #[serde(default = "default_bg_opacity")]
     pub background_opacity: u32,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
     pub account: Option<MinecraftAccount>,
 }
 
@@ -138,6 +144,7 @@ impl Default for LauncherConfig {
             accent_color: default_accent_color(),
             background_image: String::new(),
             background_opacity: default_bg_opacity(),
+            font_family: default_font_family(),
             account: None,
         }
     }
@@ -211,6 +218,7 @@ pub fn update_settings(
     accent_color: Option<String>,
     background_image: Option<String>,
     background_opacity: Option<u32>,
+    font_family: Option<String>,
 ) -> Result<LauncherConfig, String> {
     let mut cfg = load_config(&app);
     cfg.default_ram_gb = default_ram_gb;
@@ -236,6 +244,11 @@ pub fn update_settings(
     }
     if let Some(op) = background_opacity {
         cfg.background_opacity = op.clamp(5, 80);
+    }
+    if let Some(ff) = font_family {
+        if !ff.trim().is_empty() {
+            cfg.font_family = ff.trim().to_string();
+        }
     }
     save_config(&app, &cfg)?;
     Ok(cfg)
