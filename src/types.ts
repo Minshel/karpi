@@ -133,6 +133,14 @@ export interface InstalledModFile {
   author?: string | null;
   version?: string | null;
   icon_data_url?: string | null;
+  project_key?: string | null;
+}
+
+export interface PendingCatalogOpen {
+  instanceId: string;
+  kind: ContentKind;
+  projectKey?: string | null;
+  query?: string | null;
 }
 
 export interface LaunchProgressEvent {

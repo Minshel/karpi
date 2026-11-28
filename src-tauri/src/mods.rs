@@ -75,6 +75,7 @@ pub struct InstalledModFile {
     pub author: Option<String>,
     pub version: Option<String>,
     pub icon_data_url: Option<String>,
+    pub project_key: Option<String>,
 }
 
 mod boolean_alias {
@@ -387,6 +388,16 @@ async fn search_curseforge_internal(
     Ok((items, total))
 }
 
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent("KarpiLauncher/1.0")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 #[tauri::command]
 pub async fn search_mods(
     source: String, // "modrinth" | "curseforge" | "combined"
@@ -397,10 +408,7 @@ pub async fn search_mods(
     page: u32,
     page_size: u32,
 ) -> Result<ModSearchPage, String> {
-    let client = reqwest::Client::builder()
-        .user_agent("KarpiLauncher/1.0")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = http_client();
 
     let ptype = project_type.unwrap_or_else(|| "mod".to_string());
     let size = page_size.clamp(10, 50);
@@ -648,32 +656,40 @@ pub async fn get_mod_details(
     source: String,
     id: String,
 ) -> Result<ModDetail, String> {
-    let client = reqwest::Client::builder()
-        .user_agent("KarpiLauncher/1.0")
-        .build()
-        .map_err(|e| e.to_string())?;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
 
-    if source == "modrinth" {
+    static DETAIL_CACHE: OnceLock<Mutex<HashMap<String, ModDetail>>> = OnceLock::new();
+    let cache = DETAIL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache_key = format!("{source}:{id}");
+
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&cache_key) {
+            return Ok(cached.clone());
+        }
+    }
+
+    let client = http_client();
+
+    let detail = if source == "modrinth" {
         let proj_url = format!("https://api.modrinth.com/v2/project/{id}");
-        let proj: MrProject = client
-            .get(&proj_url)
-            .send()
-            .await
+        let ver_url = format!("https://api.modrinth.com/v2/project/{id}/version");
+
+        let (proj_res, ver_res) = tokio::join!(
+            client.get(&proj_url).send(),
+            client.get(&ver_url).send()
+        );
+
+        let proj: MrProject = proj_res
             .map_err(|e| e.to_string())?
             .json()
             .await
             .map_err(|e| e.to_string())?;
 
-        let ver_url = format!("https://api.modrinth.com/v2/project/{id}/version");
-
-        let versions_raw: Vec<MrVersion> = client
-            .get(&ver_url)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .json()
-            .await
-            .unwrap_or_default();
+        let versions_raw: Vec<MrVersion> = match ver_res {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
 
         let versions = versions_raw
             .into_iter()
@@ -711,7 +727,7 @@ pub async fn get_mod_details(
             })
             .collect();
 
-        Ok(ModDetail {
+        ModDetail {
             id: proj.id,
             source: "modrinth".to_string(),
             title: proj.title,
@@ -723,26 +739,25 @@ pub async fn get_mod_details(
             categories: proj.categories.unwrap_or_default(),
             gallery,
             versions,
-        })
+        }
     } else {
         let mod_url = format!("https://api.curseforge.com/v1/mods/{id}");
-        let mod_res: CfSingleResponse = client
-            .get(&mod_url)
-            .header("x-api-key", EMBEDDED_CURSEFORGE_KEY)
-            .send()
-            .await
+        let desc_url = format!("https://api.curseforge.com/v1/mods/{id}/description");
+        let files_url_0 = format!("https://api.curseforge.com/v1/mods/{id}/files?pageSize=50&index=0");
+
+        let (mod_http, desc_http, files_http_0) = tokio::join!(
+            client.get(&mod_url).header("x-api-key", EMBEDDED_CURSEFORGE_KEY).send(),
+            client.get(&desc_url).header("x-api-key", EMBEDDED_CURSEFORGE_KEY).send(),
+            client.get(&files_url_0).header("x-api-key", EMBEDDED_CURSEFORGE_KEY).send(),
+        );
+
+        let mod_res: CfSingleResponse = mod_http
             .map_err(|e| e.to_string())?
             .json()
             .await
             .map_err(|e| e.to_string())?;
 
-        let desc_url = format!("https://api.curseforge.com/v1/mods/{id}/description");
-        let body_html = match client
-            .get(&desc_url)
-            .header("x-api-key", EMBEDDED_CURSEFORGE_KEY)
-            .send()
-            .await
-        {
+        let body_html = match desc_http {
             Ok(r) => r
                 .json::<CfDescriptionResponse>()
                 .await
@@ -751,25 +766,32 @@ pub async fn get_mod_details(
             Err(_) => String::new(),
         };
 
-        let mut cf_files: Vec<CfFile> = Vec::new();
-        for idx in [0u32, 50, 100, 150] {
-            let files_url = format!(
-                "https://api.curseforge.com/v1/mods/{id}/files?pageSize=50&index={idx}"
-            );
-            let res = client
-                .get(&files_url)
-                .header("x-api-key", EMBEDDED_CURSEFORGE_KEY)
-                .send()
+        let mut cf_files: Vec<CfFile> = match files_http_0 {
+            Ok(r) if r.status().is_success() => r
+                .json::<CfFilesResponse>()
                 .await
-                .map_err(|e| e.to_string())?;
-            if !res.status().is_success() {
-                break;
-            }
-            let page_res: CfFilesResponse = res.json().await.map_err(|e| e.to_string())?;
-            let count = page_res.data.len();
-            cf_files.extend(page_res.data);
-            if count < 50 {
-                break;
+                .map(|p| p.data)
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+
+        if cf_files.len() >= 50 {
+            let u50 = format!("https://api.curseforge.com/v1/mods/{id}/files?pageSize=50&index=50");
+            let u100 = format!("https://api.curseforge.com/v1/mods/{id}/files?pageSize=50&index=100");
+            let u150 = format!("https://api.curseforge.com/v1/mods/{id}/files?pageSize=50&index=150");
+            let (r50, r100, r150) = tokio::join!(
+                client.get(&u50).header("x-api-key", EMBEDDED_CURSEFORGE_KEY).send(),
+                client.get(&u100).header("x-api-key", EMBEDDED_CURSEFORGE_KEY).send(),
+                client.get(&u150).header("x-api-key", EMBEDDED_CURSEFORGE_KEY).send(),
+            );
+            for r in [r50, r100, r150] {
+                if let Ok(resp) = r {
+                    if resp.status().is_success() {
+                        if let Ok(p) = resp.json::<CfFilesResponse>().await {
+                            cf_files.extend(p.data);
+                        }
+                    }
+                }
             }
         }
 
@@ -820,7 +842,7 @@ pub async fn get_mod_details(
             })
             .collect();
 
-        Ok(ModDetail {
+        ModDetail {
             id: m.id.to_string(),
             source: "curseforge".to_string(),
             title: m.name,
@@ -840,8 +862,17 @@ pub async fn get_mod_details(
                 .collect(),
             gallery,
             versions,
-        })
+        }
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 40 {
+            guard.clear();
+        }
+        guard.insert(cache_key, detail.clone());
     }
+
+    Ok(detail)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1228,6 +1259,7 @@ pub fn list_instance_content(
                 author: None,
                 version: None,
                 icon_data_url,
+                project_key: None,
             });
             continue;
         }
@@ -1245,6 +1277,7 @@ pub fn list_instance_content(
                 };
 
             let base_key = name.trim_end_matches(".disabled");
+            let mut project_key = None;
             if let Some(cached) = meta_map.get(base_key) {
                 if display_name.is_none() {
                     display_name = cached.title.clone();
@@ -1255,6 +1288,7 @@ pub fn list_instance_content(
                 if icon_data_url.is_none() {
                     icon_data_url = cached.icon_url.clone();
                 }
+                project_key = cached.project_key.clone();
             }
 
             list.push(InstalledModFile {
@@ -1265,6 +1299,7 @@ pub fn list_instance_content(
                 author,
                 version,
                 icon_data_url,
+                project_key,
             });
         }
     }

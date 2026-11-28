@@ -23,6 +23,7 @@ import type {
   ModItem,
   ModSearchPage,
   ModSourceTab,
+  PendingCatalogOpen,
 } from '../types';
 import type { Translations } from '../i18n';
 
@@ -33,6 +34,9 @@ interface ModsCatalogViewProps {
   onModInstalled: () => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
   contentKind: ContentKind;
+  pendingOpen?: PendingCatalogOpen | null;
+  onClearPendingOpen?: () => void;
+  onReturnToInstance?: (instanceId: string) => void;
   t: Translations;
 }
 
@@ -46,6 +50,9 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
   onModInstalled,
   onNotify,
   contentKind,
+  pendingOpen,
+  onClearPendingOpen,
+  onReturnToInstance,
   t,
 }) => {
   const [sourceTab, setSourceTab] = useState<ModSourceTab>('modrinth');
@@ -59,6 +66,7 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [detail, setDetail] = useState<ModDetail | null>(null);
+  const [openedFromInstanceId, setOpenedFromInstanceId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'description' | 'gallery' | 'versions'>('description');
   const [detailLoading, setDetailLoading] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -172,7 +180,78 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
     runSearch(0);
   }, [sourceTab, selectedInstanceId, effectiveKind]);
 
+  useEffect(() => {
+    if (!pendingOpen) return;
+
+    const openTarget = async () => {
+      const originInstanceId = pendingOpen.instanceId;
+      const pk = pendingOpen.projectKey?.trim() || '';
+      if (pk.includes('-')) {
+        const dash = pk.indexOf('-');
+        const src = pk.slice(0, dash);
+        const id = pk.slice(dash + 1);
+        if ((src === 'modrinth' || src === 'curseforge') && id) {
+          onClearPendingOpen?.();
+          setOpenedFromInstanceId(originInstanceId);
+          setDetailLoading(true);
+          setDetailTab('description');
+          setVerFilterMc('all');
+          setVerFilterLoader('all');
+          setVerFilterType('all');
+          setVerPage(0);
+          try {
+            const d = await invoke<ModDetail>('get_mod_details', { source: src, id });
+            setDetail(d);
+            return;
+          } catch {} finally {
+            setDetailLoading(false);
+          }
+        }
+      }
+
+      const rawQ = (pendingOpen.query || '').trim();
+      onClearPendingOpen?.();
+      if (!rawQ) return;
+      const cleanQ = rawQ.replace(/\.(jar|zip)(\.disabled)?$/i, '').trim();
+      setQuery(cleanQ);
+      setDetailLoading(true);
+      try {
+        const inst = instances.find((i) => i.id === pendingOpen.instanceId) || targetInstance;
+        const pageRes = await invoke<ModSearchPage>('search_mods', {
+          source: 'combined',
+          query: cleanQ,
+          mcVersion: inst ? inst.mc_version : 'all',
+          loader: inst ? inst.loader : 'all',
+          projectType: pendingOpen.kind,
+          page: 0,
+          pageSize: 10,
+        });
+        if (pageRes.items.length > 0) {
+          const first = pageRes.items[0];
+          const d = await invoke<ModDetail>('get_mod_details', {
+            source: first.source,
+            id: first.id,
+          });
+          setDetailTab('description');
+          setVerFilterMc('all');
+          setVerFilterLoader('all');
+          setVerFilterType('all');
+          setVerPage(0);
+          setOpenedFromInstanceId(originInstanceId);
+          setDetail(d);
+        }
+      } catch (err) {
+        onNotify(`${err}`, 'error');
+      } finally {
+        setDetailLoading(false);
+      }
+    };
+
+    openTarget();
+  }, [pendingOpen]);
+
   const openModPage = async (item: ModItem) => {
+    setOpenedFromInstanceId(null);
     setDetailLoading(true);
     setDetailTab('description');
     setVerFilterMc('all');
@@ -322,7 +401,16 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
         <button
-          onClick={() => setDetail(null)}
+          onClick={() => {
+            if (openedFromInstanceId && onReturnToInstance) {
+              const target = openedFromInstanceId;
+              setOpenedFromInstanceId(null);
+              setDetail(null);
+              onReturnToInstance(target);
+            } else {
+              setDetail(null);
+            }
+          }}
           style={{
             alignSelf: 'flex-start',
             display: 'flex',

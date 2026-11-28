@@ -36,6 +36,7 @@ import type {
   InstanceFolder,
   LaunchProgressEvent,
   McVersionEntry,
+  PendingCatalogOpen,
 } from '../types';
 import type { Translations } from '../i18n';
 
@@ -47,6 +48,9 @@ interface InstancesViewProps {
   onRefreshInstances: () => Promise<void>;
   onLaunchInstance: (id: string) => void;
   onOpenModsForInstance: (id: string) => void;
+  onOpenContentInCatalog: (target: PendingCatalogOpen) => void;
+  initialInstanceId?: string | null;
+  onSelectedInstanceChange?: (id: string | null) => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
   t: Translations;
 }
@@ -63,6 +67,9 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   onRefreshInstances,
   onLaunchInstance,
   onOpenModsForInstance,
+  onOpenContentInCatalog,
+  initialInstanceId,
+  onSelectedInstanceChange,
   onNotify,
   t,
 }) => {
@@ -142,6 +149,15 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
       setFolders(list);
     } catch {}
   };
+
+  useEffect(() => {
+    if (initialInstanceId && !selectedInstance) {
+      const found = instances.find((i) => i.id === initialInstanceId);
+      if (found) {
+        openInstanceMenu(found);
+      }
+    }
+  }, [initialInstanceId, instances]);
 
   useEffect(() => {
     refreshFolders();
@@ -432,7 +448,10 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <button
-              onClick={() => setSelectedInstance(null)}
+              onClick={() => {
+                setSelectedInstance(null);
+                onSelectedInstanceChange?.(null);
+              }}
               title={t.backToInstances}
               style={{
                 width: '34px',
@@ -782,7 +801,29 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                         gap: '10px',
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                      <div
+                        onClick={() =>
+                          onOpenContentInCatalog({
+                            instanceId: selectedInstance.id,
+                            kind:
+                              item.kind === 'resourcepacks'
+                                ? 'resourcepack'
+                                : item.kind === 'shaderpacks'
+                                  ? 'shader'
+                                  : 'mod',
+                            projectKey: item.project_key ?? null,
+                            query: title,
+                          })
+                        }
+                        title={title}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '12px',
+                          minWidth: 0,
+                          cursor: 'pointer',
+                        }}
+                      >
                         {item.icon_data_url ? (
                           <img
                             src={item.icon_data_url}

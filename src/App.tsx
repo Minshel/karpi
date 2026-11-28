@@ -9,6 +9,7 @@ import type {
   LauncherConfig,
   LaunchProgressEvent,
   NavTab,
+  PendingCatalogOpen,
 } from './types';
 import { TRANSLATIONS } from './i18n';
 import { generateTintedLogo } from './utils/tintLogo';
@@ -40,6 +41,8 @@ export function App() {
   const [config, setConfig] = useState<LauncherConfig | null>(null);
   const [instances, setInstances] = useState<InstanceConfig[]>([]);
   const [modsTargetInstanceId, setModsTargetInstanceId] = useState<string>('');
+  const [selectedInstanceViewId, setSelectedInstanceViewId] = useState<string | null>(null);
+  const [pendingCatalogOpen, setPendingCatalogOpen] = useState<PendingCatalogOpen | null>(null);
   const [launchProgress, setLaunchProgress] = useState<LaunchProgressEvent | null>(null);
   const [runningInstanceId, setRunningInstanceId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
@@ -165,6 +168,19 @@ export function App() {
     setActiveTab('mods');
   };
 
+  const handleOpenContentInCatalog = (target: PendingCatalogOpen) => {
+    setModsTargetInstanceId(target.instanceId);
+    setSelectedInstanceViewId(target.instanceId);
+    setPendingCatalogOpen(target);
+    setActiveTab(
+      target.kind === 'resourcepack'
+        ? 'resourcepacks'
+        : target.kind === 'shader'
+          ? 'shaders'
+          : 'mods'
+    );
+  };
+
   return (
     <div
       style={{
@@ -234,6 +250,9 @@ export function App() {
               onRefreshInstances={refreshInstances}
               onLaunchInstance={handleLaunchInstance}
               onOpenModsForInstance={handleOpenModsForInstance}
+              onOpenContentInCatalog={handleOpenContentInCatalog}
+              initialInstanceId={selectedInstanceViewId}
+              onSelectedInstanceChange={setSelectedInstanceViewId}
               onNotify={notify}
               t={t}
             />
@@ -253,6 +272,12 @@ export function App() {
                     ? 'shader'
                     : 'mod'
               }
+              pendingOpen={pendingCatalogOpen}
+              onClearPendingOpen={() => setPendingCatalogOpen(null)}
+              onReturnToInstance={(instId) => {
+                setSelectedInstanceViewId(instId);
+                setActiveTab('instances');
+              }}
               t={t}
             />
           )}
