@@ -1384,7 +1384,15 @@ fn extract_toml_field(toml_str: &str, key: &str) -> Option<String> {
         if let Some(rest) = trimmed.strip_prefix(key) {
             let rest = rest.trim_start();
             if let Some(val_part) = rest.strip_prefix('=') {
-                let v = val_part.trim().trim_matches('"').trim_matches('\'');
+                let raw_val = val_part.trim_start();
+                let extracted = if let Some(after_q) = raw_val.strip_prefix('"') {
+                    after_q.split('"').next().unwrap_or("")
+                } else if let Some(after_sq) = raw_val.strip_prefix('\'') {
+                    after_sq.split('\'').next().unwrap_or("")
+                } else {
+                    raw_val.split('#').next().unwrap_or("").trim()
+                };
+                let v = extracted.trim();
                 if !v.is_empty() && !v.starts_with("${") {
                     return Some(v.to_string());
                 }

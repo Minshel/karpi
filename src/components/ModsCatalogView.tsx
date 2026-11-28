@@ -212,12 +212,16 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
       const rawQ = (pendingOpen.query || '').trim();
       onClearPendingOpen?.();
       if (!rawQ) return;
-      const cleanQ = rawQ.replace(/\.(jar|zip)(\.disabled)?$/i, '').trim();
+      const cleanQ = rawQ
+        .replace(/["']?\s*#.*$/, '')
+        .replace(/\.(jar|zip)(\.disabled)?$/i, '')
+        .replace(/["']/g, '')
+        .trim();
       setQuery(cleanQ);
       setDetailLoading(true);
       try {
         const inst = instances.find((i) => i.id === pendingOpen.instanceId) || targetInstance;
-        const pageRes = await invoke<ModSearchPage>('search_mods', {
+        let pageRes = await invoke<ModSearchPage>('search_mods', {
           source: 'combined',
           query: cleanQ,
           mcVersion: inst ? inst.mc_version : 'all',
@@ -226,6 +230,17 @@ export const ModsCatalogView: React.FC<ModsCatalogViewProps> = ({
           page: 0,
           pageSize: 10,
         });
+        if (pageRes.items.length === 0) {
+          pageRes = await invoke<ModSearchPage>('search_mods', {
+            source: 'combined',
+            query: cleanQ,
+            mcVersion: 'all',
+            loader: 'all',
+            projectType: pendingOpen.kind,
+            page: 0,
+            pageSize: 10,
+          });
+        }
         if (pageRes.items.length > 0) {
           const first = pageRes.items[0];
           const d = await invoke<ModDetail>('get_mod_details', {
